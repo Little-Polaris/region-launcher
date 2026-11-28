@@ -989,7 +989,7 @@ static void relay_buf_put(char *b)
     free(b);
 }
 
-static void relay_abort(RELAY_CONN *rc)
+static BOOL relay_abort(RELAY_CONN *rc)
 {
     if (InterlockedCompareExchange(&rc->closing, 1, 0) == 0)
     {
@@ -997,7 +997,9 @@ static void relay_abort(RELAY_CONN *rc)
         shutdown(rc->s[1], SD_BOTH);
         CancelIoEx((HANDLE)rc->s[0], NULL);      // completes the sibling's pending recv/send with an error
         CancelIoEx((HANDLE)rc->s[1], NULL);
+        return TRUE;
     }
+    return FALSE;
 }
 
 static void relay_release(RELAY_CONN *rc)
@@ -1015,10 +1017,18 @@ static void relay_release(RELAY_CONN *rc)
     InterlockedDecrement(&g_active_relays);
 }
 
-static void relay_dir_end(RELAY_DIR *d)
+static void relay_dir_end(RELAY_DIR *d, DWORD error)
 {
     RELAY_CONN *rc = d->rc;
-    relay_abort(rc);
+    if (relay_abort(rc) && error != ERROR_SUCCESS)
+    {
+        BOOL upload = d == &rc->dir[0];
+        BOOL app = d->state == RS_SEND ? !upload : upload;
+        log_message("[TCP relay] flow=%llu pid=%lu side=%s operation=%s error=%lu age_ms=%llu",
+            (unsigned long long)rc->id, (unsigned long)rc->meta.pid, app ? "app" : "proxy",
+            d->state == RS_SEND ? "send" : "receive", (unsigned long)error,
+            (unsigned long long)(GetTickCount64() - rc->start));
+    }
     relay_release(rc);
 }
 
@@ -1040,7 +1050,11 @@ static BOOL relay_post_wait(RELAY_DIR *d)
 // Data is (or was) available: read it into the direction's buffer.
 static BOOL relay_post_read(RELAY_DIR *d)
 {
-    if (d->buf == NULL && (d->buf = relay_buf_get()) == NULL) return FALSE;
+    if (d->buf == NULL && (d->buf = relay_buf_get()) == NULL)
+    {
+        WSASetLastError(WSAENOBUFS);
+        return FALSE;
+    }
     WSABUF wb; wb.len = RELAY_BUF_SIZE; wb.buf = d->buf;
     DWORD flags = 0;
     ZeroMemory(&d->ov, sizeof(d->ov));
@@ -1067,7 +1081,7 @@ static DWORD WINAPI relay_worker(LPVOID arg)
         BOOL ok = GetQueuedCompletionStatus(g_iocp, &n, &key, &ov, INFINITE);
         if (ov == NULL) break;                         // exit signal (or the port itself failed)
         RELAY_DIR *d = (RELAY_DIR *)ov;
-        if (!ok) { relay_dir_end(d); continue; }       // error / aborted
+        if (!ok) { relay_dir_end(d, GetLastError()); continue; }       // error / aborted
         BOOL posted = TRUE;
         switch (d->state)
         {
@@ -1075,12 +1089,12 @@ static DWORD WINAPI relay_worker(LPVOID arg)
             posted = relay_post_read(d);
             break;
         case RS_READ:
-            if (n == 0) { relay_dir_end(d); continue; }   // EOF
+            if (n == 0) { relay_dir_end(d, ERROR_SUCCESS); continue; }   // EOF
             d->len = n; d->off = 0;
             posted = relay_post_send(d);
             break;
         default:                                       // RS_SEND
-            if (n == 0) { relay_dir_end(d); continue; }
+            if (n == 0) { relay_dir_end(d, WSAECONNABORTED); continue; }
             InterlockedExchangeAdd64(&d->bytes, (LONG64)n);
             d->off += n;
             if (d->off < d->len) posted = relay_post_send(d);
@@ -1088,7 +1102,7 @@ static DWORD WINAPI relay_worker(LPVOID arg)
             else posted = relay_post_read(d);                                    // streaming: keep it
             break;
         }
-        if (!posted) relay_dir_end(d);
+        if (!posted) relay_dir_end(d, WSAGetLastError());
     }
     return 0;
 }
@@ -1161,8 +1175,8 @@ BOOL relay_start(SOCKET client, SOCKET proxy, const FLOW_META *meta)
     InterlockedIncrement(&g_active_relays);
 
     // Both directions start idle (no buffers); the first byte or close wakes them.
-    if (!relay_post_wait(&rc->dir[0])) relay_dir_end(&rc->dir[0]);
-    if (!relay_post_wait(&rc->dir[1])) relay_dir_end(&rc->dir[1]);
+    if (!relay_post_wait(&rc->dir[0])) relay_dir_end(&rc->dir[0], WSAGetLastError());
+    if (!relay_post_wait(&rc->dir[1])) relay_dir_end(&rc->dir[1], WSAGetLastError());
     return TRUE;
 }
 
