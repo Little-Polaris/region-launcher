@@ -13,6 +13,20 @@ function Native([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments | Out-Null
     if ($LASTEXITCODE) { throw "$Exe failed ($LASTEXITCODE)" }
 }
+function CopyServiceFile([string]$Source, [string]$Destination) {
+    # The service can report STOPPED before Windows releases its executable.
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            [IO.File]::Copy($Source, $Destination, $true)
+            return
+        } catch [IO.IOException] {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($code -notin 32,33 -or $wait.Elapsed.TotalSeconds -ge 10) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
 function AssertPlainPath([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     while ($item) {
@@ -67,7 +81,7 @@ try {
             # A loaded driver is locked even after the user-mode service stops.
             # Preserve byte-identical dependencies instead of rewriting them.
             if (!(Test-Path -LiteralPath $destination) -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $manifest.files.$file) {
-                Copy-Item -LiteralPath (Join-Path $package $file) -Destination $destination -Force
+                CopyServiceFile (Join-Path $package $file) $destination
             }
             if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $manifest.files.$file) { throw "Installed checksum mismatch: $file" }
         }
