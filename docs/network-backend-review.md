@@ -56,3 +56,15 @@ ProxiFyre 已读取 README 并下载源码到隔离的 `build/research/network-b
 美国 / en-US / Pacific Standard Time / 自动冬夏令时是既定测试参数。保留按启动进程组隔离、组外不变、文件和硬件访问、IPv6 禁用、DNS 及 TCP/UDP 通用接管的全部要求。当前没有满足这些要求并通过本机完整验收的替代后端。
 
 实际浏览器访问 ip.net.coffee/claude/ 及目标颜色要求仍未验收。网页绿灯不替代网络路径证据；反过来，本地单元测试也不替代实际网页结果。
+
+## 组外上传专项核对（2026-11-29）
+
+Windows 到 Debian 的单条 TCP 流按接收字节计数。测速进程通过 `IsProcessInJob` 确认为启动器活动 Job 的外部进程。现有启动器运行时，Windows 上传为 254.4 Mbps，下载为 1785.3 Mbps。该组数据用于后端切换前的对照。
+
+对 [Portmaster v2.2.9](https://github.com/safing/portmaster/tree/v2.2.9/windows_kext) 的核对分为两部分：
+
+- [WinGet 清单](https://github.com/microsoft/winget-pkgs/blob/master/manifests/s/Safing/Portmaster/2.2.9/Safing.Portmaster.installer.yaml)与实际安装包 SHA-256 一致。离线解包得到的 portmaster-kext.sys 文件版本为 2.1.2.0，SHA-256 为 F05EBE81E799FD925A143C1CA44761275FEF319C7B63FEFB0C80F24101A6729C。Windows Authenticode 检查返回 Valid，签名者为 Microsoft Windows Hardware Compatibility Publisher。
+- [数据包处理](https://github.com/safing/portmaster/blob/v2.2.9/windows_kext/driver/src/packet_callouts.rs)在内核对已判定 PermanentAccept 的连接执行放行。相同函数在连接归属查询之前会对标记为 fragment data 的包执行 block_and_absorb。IPv4、IPv6 收发都有对应的包层回调。直接采用这个驱动会引入整机范围的分片策略，用户态的 Job 判断无法撤销这一步。
+- [重定向](https://github.com/safing/portmaster/blob/v2.2.9/windows_kext/driver/src/connection.rs)使用固定隧道端口 717 或 719，并启用 unify。转发器还需取得原始目的地址，特别是同一 UDP 套接字并发访问多个目的地址时。该驱动未加载，本机吞吐尚未验证。
+
+[Mullvad 分流驱动](https://github.com/mullvad/win-split-tunnel/tree/dde954114ba64901dbc486f7b392a92426a2cb9d)实现了进程树继承及绑定接口选择，可参考其创建子进程时的分类顺序。上游 README 说明，对命中规则且未显式绑定回环地址的 UDP 套接字，默认绑定重定向会影响 localhost 通信；直接套用会改变启动器既有的回环行为。
