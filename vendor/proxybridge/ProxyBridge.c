@@ -1211,7 +1211,7 @@ static DWORD WINAPI fw_ensure_thread(LPVOID arg)
     return 0;
 }
 
-PROXYBRIDGE_API BOOL ProxyBridge_Start(void)
+static BOOL start_capture(BOOL tagged_job)
 {
     char filter[FILTER_BUFFER_SIZE];
     INT16 priority = 123;
@@ -1291,6 +1291,22 @@ PROXYBRIDGE_API BOOL ProxyBridge_Start(void)
             "udp.SrcPort != 546 and udp.DstPort != 546 and udp.SrcPort != 547 and udp.DstPort != 547))",
         g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT,
         g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT);
+
+    if (tagged_job) {
+        // Preserve the complete legacy filter for DNS, loopback, IPv6, UDP,
+        // connection setup and the relay. Narrow only ordinary IPv4 TCP.
+        char scoped[FILTER_BUFFER_SIZE + 256];
+        int len = snprintf(scoped, sizeof(scoped),
+            "(%s) and (not ip or not tcp or loopback or tcp.Syn or tcp.SrcPort == 53 or tcp.DstPort == 53 "
+            "or tcp.SrcPort == %u or tcp.DstPort == %u or (ip.TOS >= %u and ip.TOS <= %u))",
+            filter, (unsigned)g_local_relay_port, (unsigned)g_local_relay_port,
+            REGION_JOB_DSCP * 4u, REGION_JOB_DSCP * 4u + 3u);
+        if (len < 0 || (size_t)len >= sizeof(filter)) {
+            ProxyBridge_Stop();
+            return FALSE;
+        }
+        memcpy(filter, scoped, (size_t)len + 1);
+    }
 
     // Note: Added 'loopback' to filter to capture localhost (127.x.x.x) traffic
     // This enables proxying local connections for MITM scenarios
@@ -1383,6 +1399,22 @@ PROXYBRIDGE_API BOOL ProxyBridge_Start(void)
         log_message("No rules configured - all traffic will be direct");
 
     return TRUE;
+}
+
+PROXYBRIDGE_API BOOL ProxyBridge_Start(void)
+{
+    return start_capture(FALSE);
+}
+
+PROXYBRIDGE_API BOOL ProxyBridge_StartForJob(HANDLE job)
+{
+    JOBOBJECT_NET_RATE_CONTROL_INFORMATION info = {0};
+    BOOL tagged = QueryInformationJobObject(job, JobObjectNetRateControlInformation,
+        &info, sizeof(info), NULL) &&
+        (info.ControlFlags & JOB_OBJECT_NET_RATE_CONTROL_DSCP_TAG) &&
+        (info.ControlFlags & JOB_OBJECT_NET_RATE_CONTROL_ENABLE) &&
+        info.DscpTag == REGION_JOB_DSCP;
+    return start_capture(tagged);
 }
 
 PROXYBRIDGE_API BOOL ProxyBridge_Stop(void)

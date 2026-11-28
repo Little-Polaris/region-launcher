@@ -92,7 +92,9 @@ typedef BOOL (*ProcessScopeCallback)(DWORD pid);
 PROXYBRIDGE_API void ProxyBridge_SetProcessScope(ProcessScopeCallback callback);
 // Redirect selected applications' port-53 traffic to a private loopback resolver.
 PROXYBRIDGE_API BOOL ProxyBridge_SetDnsResolver(const char* loopback_address);
+#define REGION_JOB_DSCP 42u
 PROXYBRIDGE_API BOOL ProxyBridge_Start(void);
+PROXYBRIDGE_API BOOL ProxyBridge_StartForJob(HANDLE job);
 PROXYBRIDGE_API BOOL ProxyBridge_Stop(void);
 #ifdef __cplusplus
 }

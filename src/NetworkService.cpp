@@ -85,7 +85,12 @@ static NetworkReply startWorker(HANDLE pipe, const NetworkRequest& request) {
     HANDLE handles[6] = {}; // job, ready, stop, actual client process, service shutdown, service process
     auto cleanup = [&]() { for (HANDLE h : handles) if (h) CloseHandle(h); CloseHandle(client); };
     const uint64_t source[] = {request.job, request.ready, request.stop};
-    const DWORD access[] = {JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE | READ_CONTROL, EVENT_MODIFY_STATE | READ_CONTROL, SYNCHRONIZE | READ_CONTROL};
+    #ifdef REGION_VERIFY_SCOPED_CAPTURE
+    const DWORD tagAccess = JOB_OBJECT_SET_ATTRIBUTES;
+#else
+    const DWORD tagAccess = 0;
+#endif
+    const DWORD access[] = {tagAccess | JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE | READ_CONTROL, EVENT_MODIFY_STATE | READ_CONTROL, SYNCHRONIZE | READ_CONTROL};
     for (int i = 0; authorized && i < 3; ++i) {
         authorized = DuplicateHandle(client, (HANDLE)(uintptr_t)source[i], GetCurrentProcess(), &handles[i], access[i], TRUE, 0) && owned(handles[i]);
     }
@@ -197,7 +202,18 @@ static int worker(int argc, WCHAR** argv) {
         ok=ok && InetNtopA(AF_INET,&addr,text,sizeof(text)) && ProxyBridge_SetDnsResolver(text) &&
             ProxyBridge_AddRule("*","*","53","*",RULE_PROTOCOL_BOTH,RULE_ACTION_PROXY,id,TRUE);
     }
-    ok=ok && ProxyBridge_AddRule("*","*","*","*",RULE_PROTOCOL_BOTH,RULE_ACTION_PROXY,id,loopback) && ProxyBridge_Start();
+    ok=ok && ProxyBridge_AddRule("*","*","*","*",RULE_PROTOCOL_BOTH,RULE_ACTION_PROXY,id,loopback);
+#ifdef REGION_VERIFY_SCOPED_CAPTURE
+    auto startTagged = reinterpret_cast<decltype(&::ProxyBridge_StartForJob)>(GetProcAddress(core,"ProxyBridge_StartForJob"));
+    JOBOBJECT_NET_RATE_CONTROL_INFORMATION rate = {};
+    rate.ControlFlags = static_cast<JOB_OBJECT_NET_RATE_CONTROL_FLAGS>(
+        JOB_OBJECT_NET_RATE_CONTROL_ENABLE | JOB_OBJECT_NET_RATE_CONTROL_DSCP_TAG);
+    rate.DscpTag = REGION_JOB_DSCP;
+    ok = ok && SetInformationJobObject(scopeJob, JobObjectNetRateControlInformation, &rate, sizeof(rate))
+        && startTagged && startTagged(scopeJob);
+#else
+    ok = ok && ProxyBridge_Start();
+#endif
     if(!ok) { logLine("Network engine startup failed"); return ERROR_NOT_READY; }
     SetEvent(h[1]); HANDLE waits[]={h[2],h[3],h[4],h[5]}; WaitForMultipleObjects(4,waits,FALSE,INFINITE);
     TerminateJobObject(scopeJob,1); ProxyBridge_Stop(); if(networkLog) fclose(networkLog);
