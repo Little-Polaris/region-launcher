@@ -60,7 +60,59 @@ static bool owned(HANDLE object) {
     LPWSTR sid = nullptr; bool ok = ConvertSidToStringSidW(owner, &sid) && allowedSid == sid;
     if (sid) LocalFree(sid); LocalFree(sd); return ok;
 }
+#ifdef REGION_VERIFY_SOCKET_GUARD
+#include "../vendor/windivert/WinDivert-2.2.2-A/include/windivert.h"
+struct ProcessGuard { DWORD pid; HANDLE process, filter; };
+static std::vector<ProcessGuard> processGuards;
+
+static void releaseGuards(bool all) {
+    for (auto guard = processGuards.begin(); guard != processGuards.end();) {
+        if (!all && WaitForSingleObject(guard->process, 0) != WAIT_OBJECT_0) { ++guard; continue; }
+        CloseHandle(guard->filter);
+        CloseHandle(guard->process);
+        guard = processGuards.erase(guard);
+    }
+}
+
+static NetworkReply registerSocketGuard(DWORD pid) {
+    NetworkReply reply;
+    if (!activeWorker || WaitForSingleObject(activeWorker, 0) != WAIT_TIMEOUT) {
+        reply.error = ERROR_NOT_READY; return reply;
+    }
+    releaseGuards(false);
+    // The service pipe ACL restricts callers. Target membership is checked using
+    // the service's actual job handle, independently of any caller-supplied PID.
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    BOOL inside = FALSE;
+    if (!process || !IsProcessInJob(process, activeJob, &inside) || !inside) {
+        if (process) CloseHandle(process);
+        reply.error = ERROR_ACCESS_DENIED; return reply;
+    }
+    for (const auto& guard : processGuards) {
+        if (guard.pid == pid) { CloseHandle(process); return reply; }
+    }
+    static HMODULE driver = LoadLibraryExW((directory() + L"\\WinDivert.dll").c_str(),
+        nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static auto open = driver ? reinterpret_cast<decltype(&WinDivertOpen)>(GetProcAddress(driver, "WinDivertOpen")) : nullptr;
+    if (!open) { CloseHandle(process); reply.error = ERROR_PROC_NOT_FOUND; return reply; }
+    std::string rule = "event == CONNECT and processId == " + std::to_string(pid) +
+        " and remoteAddr != 0:0:0:0:0:0:0:1 and (remoteAddr < 127.0.0.0 or remoteAddr > 127.255.255.255)"
+        " and (remotePort == 53 or ((remoteAddr < 10.0.0.0 or remoteAddr > 10.255.255.255)"
+        " and (remoteAddr < 172.16.0.0 or remoteAddr > 172.31.255.255)"
+        " and (remoteAddr < 192.168.0.0 or remoteAddr > 192.168.255.255)"
+        " and (remoteAddr < 169.254.0.0 or remoteAddr > 169.254.255.255)))";
+    HANDLE filter = open(rule.c_str(), WINDIVERT_LAYER_SOCKET, 0, WINDIVERT_FLAG_DROP | WINDIVERT_FLAG_RECV_ONLY);
+    if (filter == INVALID_HANDLE_VALUE) {
+        reply.error = GetLastError(); CloseHandle(process); return reply;
+    }
+    processGuards.push_back({pid, process, filter});
+    return reply;
+}
+#endif
 static void finishWorker() {
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    releaseGuards(true);
+#endif
     if (activeWorker) { CloseHandle(activeWorker); activeWorker = nullptr; }
     if (activeJob) { CloseHandle(activeJob); activeJob = nullptr; }
 }
@@ -163,10 +215,16 @@ static void WINAPI serviceMain(DWORD, LPWSTR*) {
         if (connected) {
             NetworkRequest request = {};
             if (PipeIO(pipe, &request, sizeof(request), false, shutdownEvent)) {
+                bool startingWorker = true;
+#ifdef REGION_VERIFY_SOCKET_GUARD
+                startingWorker = request.version != SocketGuardRequestVersion;
+                auto reply = startingWorker ? startWorker(pipe, request) : registerSocketGuard(request.port);
+#else
                 auto reply = startWorker(pipe, request);
+#endif
                 BYTE ack = 0;
                 bool delivered = PipeIO(pipe, &reply, sizeof(reply), true, shutdownEvent) && PipeIO(pipe, &ack, 1, false, shutdownEvent) && ack == 1;
-                if (!delivered && !reply.error && activeJob) {
+                if (!delivered && startingWorker && !reply.error && activeJob) {
                     TerminateJobObject(activeJob, 1); TerminateProcess(activeWorker, 1);
                 }
             }

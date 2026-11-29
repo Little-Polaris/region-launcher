@@ -12,6 +12,10 @@ struct NetworkRequest {
     DWORD proxyLoopback = 0;
     DWORD dns = 0; // Network-byte-order IPv4, zero disables the fixture's DNS relay.
 };
+#ifdef REGION_VERIFY_SOCKET_GUARD
+// Separate request layout discriminator. port carries the candidate process ID.
+constexpr DWORD SocketGuardRequestVersion = 0x53470001;
+#endif
 struct NetworkReply { DWORD error = 0, version = ProtocolVersion; uint64_t worker = 0; };
 static_assert(sizeof(NetworkRequest) == 40 && sizeof(NetworkReply) == 16);
 
