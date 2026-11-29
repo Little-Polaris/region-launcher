@@ -39,10 +39,21 @@ inline bool PipeIO(HANDLE pipe, void* data, DWORD size, bool write, HANDLE stop 
     return true;
 }
 
+inline HANDLE OpenNetworkPipe(const wchar_t* name) {
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    for (;;) {
+        HANDLE pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) return pipe;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) { SetLastError(ERROR_TIMEOUT); return INVALID_HANDLE_VALUE; }
+        // Another child can win the instance after WaitNamedPipe returns.
+        if (!WaitNamedPipeW(name, static_cast<DWORD>(deadline - now))) return INVALID_HANDLE_VALUE;
+    }
+}
+
 inline bool exchangeNetwork(NetworkRequest wire, NetworkReply& reply) {
-    if (!WaitNamedPipeW(PipeName, 5000)) return false;
-    HANDLE pipe = CreateFileW(PipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, nullptr);
+    HANDLE pipe = OpenNetworkPipe(PipeName);
     if (pipe == INVALID_HANDLE_VALUE) return false;
     // Verify the pipe belongs to the installed service, before sending process handles.
     SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
