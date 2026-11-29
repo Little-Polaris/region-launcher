@@ -94,6 +94,7 @@ static int prepare(SOCKET socket, const sockaddr* address, int size, sockaddr_st
         addressSize = sizeof(sockaddr_in);
     } else if (address->sa_family == AF_INET6 && size >= (int)sizeof(sockaddr_in6)) {
         auto ip = (const sockaddr_in6*)address;
+        if (IN6_IS_ADDR_LOOPBACK(&ip->sin6_addr) && !(dedicatedDns && ip->sin6_port == htons(53))) return 0;
         if (!IN6_IS_ADDR_V4MAPPED(&ip->sin6_addr)) { WSASetLastError(WSAEAFNOSUPPORT); return -1; }
         memcpy(&request.address, ip->sin6_addr.u.Byte + 12, 4); request.port = ip->sin6_port;
         addressSize = sizeof(sockaddr_in6);
