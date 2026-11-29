@@ -1,6 +1,9 @@
 #pragma once
 #include <windows.h>
 #include <psapi.h>
+#ifdef REGION_VERIFY_SOCKET_GUARD
+#include "NetworkProtocol.h"
+#endif
 #include <stddef.h>
 #include <string>
 #include <vector>
@@ -167,9 +170,13 @@ inline bool InjectUnicodeDll(HANDLE process, const std::wstring& module,
 }
 
 inline BOOL FinishUnicodeChild(BOOL created, DWORD flags, LPPROCESS_INFORMATION child, const std::wstring& module,
-    decltype(&CreateProcessW) create = CreateProcessW) {
+    decltype(&CreateProcessW) create = CreateProcessW, bool protectNetwork = false) {
     if (!created) return FALSE;
-    if (InjectUnicodeDll(child->hProcess, module, create) && ((flags & CREATE_SUSPENDED) || ResumeThread(child->hThread) != DWORD(-1))) return TRUE;
+    bool ready = true;
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    ready = !protectNetwork || RegisterSocketGuard(child->dwProcessId);
+#endif
+    if (ready && InjectUnicodeDll(child->hProcess, module, create) && ((flags & CREATE_SUSPENDED) || ResumeThread(child->hThread) != DWORD(-1))) return TRUE;
     DWORD failure = GetLastError();
     TerminateProcess(child->hProcess, failure); WaitForSingleObject(child->hProcess, 5000);
     CloseHandle(child->hThread); CloseHandle(child->hProcess); *child = {};

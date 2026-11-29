@@ -135,20 +135,22 @@ static void WINAPI localTime(LPSYSTEMTIME out) {
     SYSTEMTIME utc; GetSystemTime(&utc);
     if (out) SystemTimeToTzSpecificLocalTimeEx(&zone, &utc, out);
 }
+static bool protectChildNetwork;
+
 // Child primary threads stay suspended until their runtime module is ready.
 // shortcut: service/COM broker activation is outside this process tree and requires app-specific integration.
 static BOOL WINAPI createW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
     BOOL inherit, DWORD flags, LPVOID env, LPCWSTR cwd, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi) {
     try {
         auto block = ChildEnvironment::build(env, flags, *childEnvironment);
-        return FinishUnicodeChild(realCreateW(app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, block.data(), cwd, si, pi), flags, pi, dllPath, realCreateW);
+        return FinishUnicodeChild(realCreateW(app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, block.data(), cwd, si, pi), flags, pi, dllPath, realCreateW, protectChildNetwork);
     } catch (...) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
 }
 static BOOL WINAPI createA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
     BOOL inherit, DWORD flags, LPVOID env, LPCSTR cwd, LPSTARTUPINFOA si, LPPROCESS_INFORMATION pi) {
     try {
         auto block = ChildEnvironment::build(env, flags, *childEnvironment);
-        return FinishUnicodeChild(realCreateA(app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, block.data(), cwd, si, pi), flags, pi, dllPath, realCreateW);
+        return FinishUnicodeChild(realCreateA(app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, block.data(), cwd, si, pi), flags, pi, dllPath, realCreateW, protectChildNetwork);
     } catch (...) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
 }
 extern "C" __declspec(dllexport) void RegionHookMarker() {}
@@ -157,6 +159,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (DetourIsHelperProcess()) return TRUE;
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     // Keep the launch snapshot alive through other DLLs' shutdown callbacks.
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    protectChildNetwork = GetEnvironmentVariableW(L"REGION_LAUNCHER_NETWORK", nullptr, 0) != 0;
+#endif
     try { childEnvironment = new ChildEnvironment::Values(ChildEnvironment::capture()); }
     catch (...) { return FALSE; }
     WCHAR tz[128] = {}, geoText[32] = {};

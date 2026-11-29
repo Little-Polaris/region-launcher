@@ -38,3 +38,37 @@ inline bool PipeIO(HANDLE pipe, void* data, DWORD size, bool write, HANDLE stop 
     if (!ok || done != size) { SetLastError(err ? err : ERROR_INVALID_DATA); return false; }
     return true;
 }
+
+inline bool exchangeNetwork(NetworkRequest wire, NetworkReply& reply) {
+    if (!WaitNamedPipeW(PipeName, 5000)) return false;
+    HANDLE pipe = CreateFileW(PipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+    // Verify the pipe belongs to the installed service, before sending process handles.
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    SC_HANDLE service = manager ? OpenServiceW(manager, ServiceName, SERVICE_QUERY_STATUS) : nullptr;
+    SERVICE_STATUS_PROCESS status = {}; DWORD bytes = 0; ULONG server = 0;
+    bool trusted = service && QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&status, sizeof(status), &bytes) &&
+        status.dwCurrentState == SERVICE_RUNNING && GetNamedPipeServerProcessId(pipe, &server) && server == status.dwProcessId;
+    if (service) CloseServiceHandle(service); if (manager) CloseServiceHandle(manager);
+    bool ok = trusted && PipeIO(pipe, &wire, sizeof(wire), true) && PipeIO(pipe, &reply, sizeof(reply), false);
+    DWORD err = trusted ? GetLastError() : ERROR_ACCESS_DENIED;
+    BYTE ack = 1;
+    if (ok) PipeIO(pipe, &ack, 1, true);
+    CloseHandle(pipe);
+    if (!ok) { SetLastError(err); return false; }
+    return true;
+}
+
+#ifdef REGION_VERIFY_SOCKET_GUARD
+inline bool RegisterSocketGuard(DWORD pid) {
+    NetworkRequest request;
+    request.version = SocketGuardRequestVersion;
+    request.port = pid;
+    NetworkReply reply;
+    if (!exchangeNetwork(request, reply)) return false;
+    if (reply.version == ProtocolVersion && !reply.error) return true;
+    SetLastError(reply.error ? reply.error : ERROR_INVALID_DATA);
+    return false;
+}
+#endif

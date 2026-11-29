@@ -73,27 +73,6 @@ static int error(const WCHAR* what) {
     if (f) { fwprintf(f, L"PID=%lu %s (Windows error %lu)\n", GetCurrentProcessId(), what, code); fclose(f); }
     return 1;
 }
-static bool exchangeNetwork(const NetworkRequest& request, NetworkReply& reply) {
-    NetworkRequest wire = request;
-    if (!WaitNamedPipeW(PipeName, 5000)) return false;
-    HANDLE pipe = CreateFileW(PipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) return false;
-    // Verify the pipe belongs to the installed service, before sending process handles.
-    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    SC_HANDLE service = manager ? OpenServiceW(manager, ServiceName, SERVICE_QUERY_STATUS) : nullptr;
-    SERVICE_STATUS_PROCESS status = {}; DWORD bytes = 0; ULONG server = 0;
-    bool trusted = service && QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&status, sizeof(status), &bytes) &&
-        status.dwCurrentState == SERVICE_RUNNING && GetNamedPipeServerProcessId(pipe, &server) && server == status.dwProcessId;
-    if (service) CloseServiceHandle(service); if (manager) CloseServiceHandle(manager);
-    bool ok = trusted && PipeIO(pipe, &wire, sizeof(wire), true) && PipeIO(pipe, &reply, sizeof(reply), false);
-    DWORD err = trusted ? GetLastError() : ERROR_ACCESS_DENIED;
-    BYTE ack = 1;
-    if (ok) PipeIO(pipe, &ack, 1, true);
-    CloseHandle(pipe);
-    if (!ok) { SetLastError(err); return false; }
-    return true;
-}
 static HANDLE requestNetwork(HANDLE ready, HANDLE stop) {
     NetworkRequest request;
     if (get(L"ProxyHost", L"127.0.0.1") != L"127.0.0.1") { SetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
@@ -232,17 +211,8 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
         return abortApplication(L"Application is outside the process group; it was not resumed");
     }
 #ifdef REGION_VERIFY_SOCKET_GUARD
-    if (!localeOnly) {
-        NetworkRequest registration;
-        registration.version = SocketGuardRequestVersion;
-        registration.port = pi.dwProcessId;
-        NetworkReply reply;
-        if (!exchangeNetwork(registration, reply)) return abortApplication(L"Cannot register socket protection");
-        if (reply.version != ProtocolVersion || reply.error) {
-            SetLastError(reply.error ? reply.error : ERROR_INVALID_DATA);
-            return abortApplication(L"Socket protection was not accepted");
-        }
-    }
+    if (!localeOnly && !RegisterSocketGuard(pi.dwProcessId))
+        return abortApplication(L"Cannot register socket protection");
 #endif
     if (inject && !InjectUnicodeDll(pi.hProcess, directory() + L"\\RegionHook.dll")) {
         return abortApplication(L"Could not load the Unicode runtime module; application main thread was not resumed");
