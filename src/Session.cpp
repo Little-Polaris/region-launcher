@@ -11,6 +11,9 @@
 #include "UnicodeInjection.h"
 #include "ConnectBroker.h"
 #include "JobProcess.h"
+#ifdef REGION_VERIFY_SOCKET_GUARD
+#include "SessionObjectSecurity.h"
+#endif
 
 static HANDLE sessionJob;
 static std::wstring cfg;
@@ -174,12 +177,20 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     HANDLE owner = ownerPid ? OpenProcess(SYNCHRONIZE, FALSE, ownerPid) : nullptr;
     if (ownerPid && !owner) return error(L"Launcher is no longer running");
     auto name = get(L"Job"); if (name.rfind(L"Local\\RegionLauncher.", 0) != 0) return 2;
-    sessionJob = joining ? OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_ASSIGN_PROCESS, FALSE, name.c_str()) : CreateJobObjectW(nullptr, name.c_str());
+    SECURITY_ATTRIBUTES* security = nullptr;
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    SessionObjectSecurity sessionSecurity;
+    if (!joining && !localeOnly) {
+        if (!sessionSecurity.initialize()) return error(L"Cannot prepare user-owned session objects");
+        security = &sessionSecurity.attributes;
+    }
+#endif
+    sessionJob = joining ? OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_ASSIGN_PROCESS, FALSE, name.c_str()) : CreateJobObjectW(security, name.c_str());
     if (!sessionJob || (!joining && GetLastError() == ERROR_ALREADY_EXISTS)) return error(L"Invalid, closed or reused session");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {}; limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!joining && !SetInformationJobObject(sessionJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return error(L"Cannot configure process group");
-    HANDLE ready = joining ? OpenEventW(SYNCHRONIZE, FALSE, (name + L".ready").c_str()) : CreateEventW(nullptr, TRUE, FALSE, (name + L".ready").c_str());
-    HANDLE stop = joining ? OpenEventW(SYNCHRONIZE, FALSE, (name + L".stop").c_str()) : CreateEventW(nullptr, TRUE, FALSE, (name + L".stop").c_str());
+    HANDLE ready = joining ? OpenEventW(SYNCHRONIZE, FALSE, (name + L".ready").c_str()) : CreateEventW(security, TRUE, FALSE, (name + L".ready").c_str());
+    HANDLE stop = joining ? OpenEventW(SYNCHRONIZE, FALSE, (name + L".stop").c_str()) : CreateEventW(security, TRUE, FALSE, (name + L".stop").c_str());
     if (!ready || !stop || (joining && WaitForSingleObject(ready, 0) != WAIT_OBJECT_0)) return error(L"Session is not ready");
     auto requestStop = [&]() { if (!joining) SetEvent(stop); };
     HANDLE engine = nullptr;
