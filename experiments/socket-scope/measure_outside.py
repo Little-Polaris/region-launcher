@@ -2,16 +2,17 @@
 import ctypes
 import json
 import pathlib
+import runpy
+import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
-
-import runpy
 
 HERE = pathlib.Path(__file__).resolve().parent
 
 
-def main(results, baseline_script):
+def main(baseline_script):
     policy = runpy.run_path(str(HERE / "check_policy.py"))
     policy["main"]()
     driver = ctypes.WinDLL(str(policy["ROOT"] / "vendor/windivert/WinDivert-2.2.2-A/x64/WinDivert.dll"),
@@ -25,16 +26,21 @@ def main(results, baseline_script):
         if handle in (None, ctypes.c_void_p(-1).value):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            before = set(results.glob("iperf-idle-*.json"))
-            subprocess.run([sys.executable, "-I", str(baseline_script)], check=True, timeout=90)
-            new = set(results.glob("iperf-idle-*.json")) - before
-            if len(new) != 1 or target.poll() is not None:
-                raise RuntimeError("Expected one new receipt and the same live guarded process")
-            receipt = new.pop()
-            measurement = json.loads(receipt.read_text())
-            if "error" in measurement or not all(measurement.get(k) for k in ("forward", "reverse")):
-                raise RuntimeError("Incomplete throughput receipt")
-            return {"guard_pid": target.pid, "measurement": measurement, "source": receipt.name}
+            with tempfile.TemporaryDirectory(prefix="region-socket-throughput-") as temp:
+                work = pathlib.Path(temp)
+                output = work / "results"
+                output.mkdir()
+                script = shutil.copy2(baseline_script, work)
+                completed = subprocess.run([sys.executable, "-I", script], timeout=90)
+                receipts = list(output.glob("iperf-idle-*.json"))
+                if len(receipts) != 1 or target.poll() is not None:
+                    raise RuntimeError("Missing unique measurement or guarded process exited")
+                measurement = json.loads(receipts[0].read_text())
+                if completed.returncode or "error" in measurement:
+                    raise RuntimeError(measurement.get("error", "Throughput measurement failed"))
+                if not all(measurement.get(k) for k in ("forward", "reverse")):
+                    raise RuntimeError("Incomplete throughput receipt")
+                return {"guard_pid": target.pid, "measurement": measurement}
         finally:
             driver.WinDivertClose(handle)
             target.stdin.close()
@@ -43,7 +49,7 @@ def main(results, baseline_script):
 if __name__ == "__main__":
     results = pathlib.Path(sys.argv[1])
     try:
-        outcome = main(results, pathlib.Path(sys.argv[2]))
+        outcome = main(pathlib.Path(sys.argv[2]))
     except Exception as error:
         outcome = {"error": str(error)}
     path = results / ("socket-only-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
