@@ -71,4 +71,7 @@ if __name__ == "__main__":
             result = {"error": str(error)}
         pathlib.Path(sys.argv[1]).write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(result)
-        sys.exit(int("error" in result or not result.get("control_received")))
+        passed = (result.get("baseline_received") is True
+                  and result.get("subject_received") is False
+                  and result.get("control_received") is True)
+        sys.exit(0 if passed else 1)
