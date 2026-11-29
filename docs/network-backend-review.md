@@ -68,3 +68,16 @@ Windows 到 Debian 的单条 TCP 流按接收字节计数。测速进程通过 `
 - [重定向](https://github.com/safing/portmaster/blob/v2.2.9/windows_kext/driver/src/connection.rs)使用固定隧道端口 717 或 719，并启用 unify。转发器还需取得原始目的地址，特别是同一 UDP 套接字并发访问多个目的地址时。该驱动未加载，本机吞吐尚未验证。
 
 [Mullvad 分流驱动](https://github.com/mullvad/win-split-tunnel/tree/dde954114ba64901dbc486f7b392a92426a2cb9d)实现了进程树继承及绑定接口选择，可参考其创建子进程时的分类顺序。上游 README 说明，对命中规则且未显式绑定回环地址的 UDP 套接字，默认绑定重定向会影响 localhost 通信；直接套用会改变启动器既有的回环行为。
+
+### 2026-11-29 组外吞吐实测
+
+同一 Windows 虚拟机与 Debian 之间，每个方向使用一条 IPv4 TCP 连接发送 6 秒，由接收端计量有效载荷。两轮验证版测试均在收发前后核对了安装文件、同一服务与工作进程、活动进程组的 QoS 标记及测速进程的组外身份。ChatGPT 与 Codex 进程在组内运行。
+
+| 后台 | Windows → Debian（Mbps） | Debian → Windows（Mbps） |
+| --- | ---: | ---: |
+| 旧后台，第一轮 | 254.4 | 1785.3 |
+| 旧后台，第二轮 | 273.2 | 1826.9 |
+| TCP 限定捕获验证版，第一轮 | 2119.5 | 1510.9 |
+| TCP 限定捕获验证版，第二轮 | 2115.0 | 1768.2 |
+
+验证版的组外 IPv4 TCP 两轮均超过双向 900 Mbps。过滤器仍捕获 UDP。额外使用 1400 字节 UDP 数据报、单进程发送 3 秒，Windows → Debian 两轮发送端为 515、257 Mbps，接收端为 242、143 Mbps。反向发送端为 937 Mbps，接收端为 816 Mbps。UDP 发送器也受主机负载和逐包系统调用影响，这些结果不能单独量化服务造成的开销。IPv6 吞吐未测。
