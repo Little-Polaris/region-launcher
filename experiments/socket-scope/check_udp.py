@@ -11,6 +11,8 @@ DLL = ROOT / "vendor/windivert/WinDivert-2.2.2-A/x64/WinDivert.dll"
 
 
 def send_child(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as baseline:
+        baseline.sendto(b"baseline", ("127.0.0.1", port))
     if sys.stdin.readline().strip() != "go":
         return
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
@@ -28,10 +30,13 @@ def probe():
     dll.WinDivertClose.argtypes = [ctypes.c_void_p]
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
         receiver.bind(("127.0.0.1", 0))
-        receiver.settimeout(1)
+        receiver.settimeout(5)
         destination = receiver.getsockname()
         args = [sys.executable, "-I", __file__, "--child", str(destination[1])]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            if receiver.recv(64) != b"baseline":
+                raise RuntimeError("Baseline datagram missing")
+            receiver.settimeout(1)
             expression = f"event == CONNECT and processId == {child.pid} and remotePort == {destination[1]}"
             handle = dll.WinDivertOpen(expression.encode(), 3, 0, 2 | 4)
             if handle in (None, ctypes.c_void_p(-1).value):
@@ -50,7 +55,7 @@ def probe():
                         seen.append(receiver.recv(64).decode("ascii"))
                     except socket.timeout:
                         break
-                return {"child": outcome, "subject_received": "subject" in seen,
+                return {"baseline_received": True, "child": outcome, "subject_received": "subject" in seen,
                         "control_received": "control" in seen}
             finally:
                 dll.WinDivertClose(handle)
