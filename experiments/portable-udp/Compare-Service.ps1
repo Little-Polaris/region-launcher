@@ -8,7 +8,7 @@ function Record($line) { $line | Tee-Object -FilePath $log -Append }
 function Check-Idle {
     if (Get-Process -Name RegionLauncher,RegionSession -ErrorAction SilentlyContinue) { throw 'Exit Region Launcher from its tray before starting.' }
 }
-function Measure($phase,$expected) {
+function Invoke-UdpSample($phase,$expected) {
     Check-Idle
     if ((Get-Service $svc).Status -ne $expected) { throw "Unexpected service state: $phase" }
     Record "$phase $(Get-Date -Format o)"
@@ -21,14 +21,14 @@ function Measure($phase,$expected) {
 }
 Check-Idle
 if ((Get-Service $svc).Status -ne 'Running') { throw 'Initial service state must be Running.' }
-Measure 'idle-before' 'Running'
+Invoke-UdpSample 'idle-before' 'Running'
 try {
     Stop-Service $svc
-    Measure 'stopped-1' 'Stopped'
-    Measure 'stopped-2' 'Stopped'
+    Invoke-UdpSample 'stopped-1' 'Stopped'
+    Invoke-UdpSample 'stopped-2' 'Stopped'
 } finally {
     Start-Service $svc
 }
-Measure 'idle-after' 'Running'
+Invoke-UdpSample 'idle-after' 'Running'
 Record 'Finished; service restored.'
 
