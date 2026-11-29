@@ -17,15 +17,9 @@ REMOTE = """
 import json, time
 from pathlib import Path
 pid = Path('/var/run/qemu-server/101.pid').read_text().strip()
-tasks = []
-for proc in Path('/proc').glob('[0-9]*'):
-    try:
-        if (proc/'comm').read_text().strip() == 'vhost-'+pid:
-            tasks.append(proc)
-    except FileNotFoundError:
-        pass
-tasks.extend(p for p in Path('/proc',pid,'task').iterdir()
-             if (p/'comm').read_text().startswith('CPU '))
+tasks = [p for p in Path('/proc',pid,'task').iterdir()
+         if (p/'comm').read_text().strip().startswith(('CPU ', 'vhost-'+pid))]
+assert any((p/'comm').read_text().strip() == 'vhost-'+pid for p in tasks)
 for _ in range(24):
     print(json.dumps({p.name: [(p/'comm').read_text().strip(),
                               *(map(int,(p/'schedstat').read_text().split()))]
