@@ -244,6 +244,9 @@ static int worker(int argc, WCHAR** argv) {
     if (!port || port>65535 || loopback>1 || (dns && (ntohl(dns)>>24)!=127)) return ERROR_INVALID_PARAMETER;
     // Only this protected installation supplies privileged code and logs.
     networkLog = OpenNetworkLog((directory()+L"\\logs\\network.log").c_str());
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    logLine("Socket guard verification worker ready");
+#else
     HMODULE core=LoadLibraryExW((directory()+L"\\ProxyBridgeCore.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!core) return GetLastError();
 #define IMPORT(fn) auto fn=reinterpret_cast<decltype(&::fn)>(GetProcAddress(core,#fn)); if(!fn) return ERROR_PROC_NOT_FOUND
@@ -273,8 +276,13 @@ static int worker(int argc, WCHAR** argv) {
     ok = ok && ProxyBridge_Start();
 #endif
     if(!ok) { logLine("Network engine startup failed"); return ERROR_NOT_READY; }
+#endif
     SetEvent(h[1]); HANDLE waits[]={h[2],h[3],h[4],h[5]}; WaitForMultipleObjects(4,waits,FALSE,INFINITE);
-    TerminateJobObject(scopeJob,1); ProxyBridge_Stop(); if(networkLog) fclose(networkLog);
+    TerminateJobObject(scopeJob,1);
+#ifndef REGION_VERIFY_SOCKET_GUARD
+    ProxyBridge_Stop();
+#endif
+    if(networkLog) fclose(networkLog);
     for(HANDLE handle:h) CloseHandle(handle); return 0;
 }
 int wmain(int argc, WCHAR** argv) {

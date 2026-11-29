@@ -4,7 +4,13 @@
 
 constexpr WCHAR ServiceName[] = L"RegionLauncherNetwork";
 constexpr WCHAR PipeName[] = L"\\\\.\\pipe\\RegionLauncher.Network.v1";
+#ifdef REGION_VERIFY_SOCKET_GUARD
+// This worker relies on the launching session registering suspended processes.
+// Reject packet-mode clients before acknowledging their worker request.
+constexpr DWORD ProtocolVersion = 0x53470002;
+#else
 constexpr DWORD ProtocolVersion = 1;
+#endif
 struct NetworkRequest {
     DWORD version = ProtocolVersion;
     DWORD port = 0;
