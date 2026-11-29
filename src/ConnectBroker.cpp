@@ -188,6 +188,49 @@ static DWORD WINAPI udpRelay(void* opaque) {
     { std::lock_guard<std::mutex> lock(stateLock); udpFlows.erase(task->localPort); --workers; }
     CloseHandle(task->cancel); delete task; finished.notify_all(); return 0;
 }
+static void forwardTcp(SOCKET client, SOCKET remote) {
+    struct Direction {
+        SOCKET source, destination;
+        char buffer[32768];
+        int offset = 0, size = 0;
+        bool ended = false;
+    };
+    Direction flows[] = {{client, remote}, {remote, client}};
+    u_long nonblocking = 1;
+    if (ioctlsocket(client, FIONBIO, &nonblocking) || ioctlsocket(remote, FIONBIO, &nonblocking)) return;
+    while (!stopping() && !(flows[0].ended && flows[1].ended)) {
+        fd_set readable, writable;
+        FD_ZERO(&readable);
+        FD_ZERO(&writable);
+        for (auto& flow : flows) {
+            if (flow.ended) continue;
+            if (flow.size) FD_SET(flow.destination, &writable);
+            else FD_SET(flow.source, &readable);
+        }
+        timeval delay = {0, 200000};
+        if (select(0, &readable, &writable, nullptr, &delay) == SOCKET_ERROR) return;
+        for (auto& flow : flows) {
+            if (FD_ISSET(flow.destination, &writable)) {
+                int n = send(flow.destination, flow.buffer + flow.offset, flow.size, 0);
+                if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+                if (n <= 0) return;
+                flow.offset += n;
+                flow.size -= n;
+            } else if (FD_ISSET(flow.source, &readable)) {
+                int n = recv(flow.source, flow.buffer, sizeof(flow.buffer), 0);
+                if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+                if (n < 0) return;
+                if (!n) {
+                    flow.ended = true;
+                    shutdown(flow.destination, SD_SEND);
+                }
+                flow.offset = 0;
+                flow.size = n;
+            }
+        }
+    }
+}
+
 static DWORD WINAPI relay(void* opaque) {
     auto task = (Relay*)opaque;
     {
@@ -208,21 +251,7 @@ static DWORD WINAPI relay(void* opaque) {
             setsockopt(remote, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeout, sizeof(timeout));
             setsockopt(remote, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
             BOOL noDelay = TRUE; setsockopt(remote, IPPROTO_TCP, TCP_NODELAY, (char*)&noDelay, sizeof(noDelay));
-            bool clientRead = true, remoteRead = true;
-            while (!stopping() && (clientRead || remoteRead)) {
-                fd_set read; FD_ZERO(&read); if (clientRead) FD_SET(client.value, &read); if (remoteRead) FD_SET(remote.value, &read);
-                timeval delay = {0, 200000}; int count = select(0, &read, nullptr, nullptr, &delay);
-                if (count < 0) break;
-                char buffer[32768]; bool failed = false;
-                for (int i = 0; i < 2; ++i) {
-                    SOCKET from = i ? remote.value : client.value, to = i ? client.value : remote.value;
-                    if (!FD_ISSET(from, &read)) continue;
-                    int n = recv(from, buffer, sizeof(buffer), 0);
-                    if (n == 0) { (i ? remoteRead : clientRead) = false; shutdown(to, SD_SEND); }
-                    else if (n < 0 || !exact(to, buffer, n, true)) { failed = true; break; }
-                }
-                if (failed) break;
-            }
+            forwardTcp(client, remote);
             break;
         }
     }
