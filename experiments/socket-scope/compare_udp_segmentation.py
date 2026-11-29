@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 RECEIVER = """
-import socket, time
+import socket, time, os
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
 s.bind(('192.168.211.3', 0))
@@ -24,7 +24,10 @@ while True:
     count += 1
     bad += len(data) != 1400
     last = time.perf_counter()
-print(count, bad, last - start, flush=True)
+inode = os.fstat(s.fileno()).st_ino
+with open('/proc/net/udp') as sockets:
+    drops = next(int(row[-1]) for line in sockets if len(row := line.split()) > 9 and row[9] == str(inode))
+print(count, bad, last - start, drops, flush=True)
 """
 
 
@@ -55,10 +58,10 @@ def sample(batch, known_hosts):
             time.sleep(0.15)
             for _ in range(3):
                 sender.send(b"end")
-        count, bad, duration = ctl.stdout.readline().split()
+        count, bad, duration, drops = ctl.stdout.readline().split()
         if ctl.wait(timeout=10) or int(bad) or int(count) > sent:
             raise RuntimeError("Invalid receiver report")
-        return dict(batch=batch, sent=sent, received=int(count), invalid_sizes=int(bad),
+        return dict(batch=batch, sent=sent, received=int(count), invalid_sizes=int(bad), socket_drops=int(drops),
                     sender_mbps=round(sent * 0.0112 / elapsed, 1),
                     receiver_mbps=round(int(count) * 0.0112 / float(duration), 1))
 
