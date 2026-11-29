@@ -155,47 +155,93 @@ static BOOL pb_divert_send(HANDLE h, PVOID pkt, UINT len, const WINDIVERT_ADDRES
     }
     return FALSE;
 }
-#define WinDivertSend(h, p, l, s, a) pb_divert_send((h), (p), (l), (a))
+// Accumulate only packets explicitly accepted by the existing routing logic.
+#define PB_BATCH_COUNT 32
+typedef struct {
+    BYTE *first;
+    UINT bytes, count;
+    WINDIVERT_ADDRESS addresses[PB_BATCH_COUNT];
+} PB_SEND_BATCH;
+
+static void flush_accepted(PB_SEND_BATCH *batch)
+{
+    if (!batch->count) return;
+    if (batch->count == 1) {
+        pb_divert_send(windivert_handle, batch->first, batch->bytes, batch->addresses);
+    } else {
+        UINT sent = 0;
+        if (!WinDivertSendEx(windivert_handle, batch->first, batch->bytes, &sent, 0,
+                batch->addresses, batch->count * sizeof(WINDIVERT_ADDRESS), NULL) || sent != batch->bytes) {
+            LONG n = InterlockedIncrement(&g_send_fail);
+            if (n <= 10 || n % 500 == 0)
+                log_message("Batch injection incomplete (%u/%u bytes, %ld failures)", sent, batch->bytes, n);
+        }
+    }
+    batch->count = batch->bytes = 0;
+}
+
+static void accept_packet(PB_SEND_BATCH *batch, BYTE *packet, UINT length, const WINDIVERT_ADDRESS *addr)
+{
+    // A gap represents a blocked packet. Never send across that gap.
+    if (batch->count && packet != batch->first + batch->bytes) flush_accepted(batch);
+    if (!batch->count) batch->first = packet;
+    batch->addresses[batch->count++] = *addr;
+    batch->bytes += length;
+}
 
 DWORD WINAPI packet_processor(LPVOID arg)
 {
-    unsigned char packet[MAXBUF];
-    UINT packet_len;
-    WINDIVERT_ADDRESS addr;
+    BYTE storage[MAXBUF];
+    PVOID next = NULL;
+    UINT remaining = 0, index = 0, count = 0;
+    WINDIVERT_ADDRESS addresses[PB_BATCH_COUNT];
+    PB_SEND_BATCH accepted = {0};
     PWINDIVERT_IPHDR ip_header;
     PWINDIVERT_TCPHDR tcp_header;
     PWINDIVERT_UDPHDR udp_header;
     DWORD recv_fail_streak = 0;
 
-    // Shutdown(RECV) stops new captures but leaves already queued packets readable.
-    // Drain through ERROR_NO_DATA even after a stop has been requested.
     while (TRUE)
     {
-        if (!WinDivertRecv(windivert_handle, packet, sizeof(packet), &packet_len, &addr))
-        {
-            DWORD err = GetLastError();
-            // Handle closed / shut down (ProxyBridge_Stop) - leave quietly.
-            if (!running || err == ERROR_INVALID_HANDLE || err == ERROR_NO_DATA || err == ERROR_OPERATION_ABORTED)
-                break;
+        if (index == count) {
+            flush_accepted(&accepted);
+            UINT addr_bytes = sizeof(addresses);
+            if (!WinDivertRecvEx(windivert_handle, storage, sizeof(storage), &remaining, 0,
+                    addresses, &addr_bytes, NULL)) {
+                DWORD err = GetLastError();
+                // Handle closed / shut down (ProxyBridge_Stop) - leave quietly.
+                if (!running || err == ERROR_INVALID_HANDLE || err == ERROR_NO_DATA || err == ERROR_OPERATION_ABORTED)
+                    break;
 
-            // Anything else: skip the bad packet, but don't spin or flood the log if the error
-            // is persistent. Log the first failure and then once per 1000, back off while it
-            // keeps failing, and say so loudly if capture is effectively dead - otherwise the
-            // app looks "running" while nothing is being proxied.
-            recv_fail_streak++;
-            if (recv_fail_streak == 1 || recv_fail_streak % 1000 == 0)
-                log_message("Failed to receive packet (%lu), %lu consecutive failures", err, recv_fail_streak);
-            if (recv_fail_streak == 5000)
-                log_message("Packet capture keeps failing (%lu) - traffic is not being redirected. Restart ProxyBridge.", err);
-            if (recv_fail_streak > 10)
-                Sleep(recv_fail_streak > 1000 ? 100 : 5);
+                // Anything else: skip the bad packet, but don't spin or flood the log if the error
+                // is persistent. Log the first failure and then once per 1000, back off while it
+                // keeps failing, and say so loudly if capture is effectively dead - otherwise the
+                // app looks "running" while nothing is being proxied.
+                recv_fail_streak++;
+                if (recv_fail_streak == 1 || recv_fail_streak % 1000 == 0)
+                    log_message("Failed to receive packet (%lu), %lu consecutive failures", err, recv_fail_streak);
+                if (recv_fail_streak == 5000)
+                    log_message("Packet capture keeps failing (%lu) - traffic is not being redirected. Restart ProxyBridge.", err);
+                if (recv_fail_streak > 10)
+                    Sleep(recv_fail_streak > 1000 ? 100 : 5);
+                continue;
+            }
+            count = addr_bytes / sizeof(WINDIVERT_ADDRESS);
+            index = 0;
+            next = storage;
+            recv_fail_streak = 0;
+        }
+        BYTE *packet = next;
+        UINT available = remaining;
+        PWINDIVERT_IPV6HDR ipv6_header = NULL;
+        if (index >= count || !packet || !WinDivertHelperParsePacket(packet, available,
+                &ip_header, &ipv6_header, NULL, NULL, NULL, &tcp_header, &udp_header,
+                NULL, NULL, &next, &remaining) || remaining >= available) {
+            index = count;
             continue;
         }
-        recv_fail_streak = 0;
-
-        PWINDIVERT_IPV6HDR ipv6_header = NULL;
-        WinDivertHelperParsePacket(packet, packet_len, &ip_header, &ipv6_header, NULL,
-            NULL, NULL, &tcp_header, &udp_header, NULL, NULL, NULL, NULL);
+        UINT packet_len = available - remaining;
+        WINDIVERT_ADDRESS addr = addresses[index++];
 
         if (ip_header == NULL)
         {
@@ -247,13 +293,13 @@ DWORD WINAPI packet_processor(LPVOID arg)
 
                     if (!g_has_active_rules && g_connection_callback == NULL)
                     {
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
 
                     if (udp_direct_cached(TRUE, ipv6_header->DstAddr, sp, dp))
                     {
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
 
@@ -340,7 +386,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     {
                         // DIRECT (or no matching rule): unmodified packet, send as-is without
                         // recomputing checksums (wasteful + can clash with NIC offload, #161).
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
                 }
@@ -356,21 +402,21 @@ DWORD WINAPI packet_processor(LPVOID arg)
                             if (udp_payload6_len > 0)
                                 snoop_dns_response(udp_payload6, udp_payload6_len);
                         }
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
                 }
 
             ipv6u_send:
                 WinDivertHelperCalcChecksums(packet, packet_len, &addr, 0);
-                WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                accept_packet(&accepted, packet, packet_len, &addr);
                 continue;
             }
 
             // IPv6 TCP only below
             if (tcp_header == NULL)
             {
-                WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                accept_packet(&accepted, packet, packet_len, &addr);
                 continue;
             }
 
@@ -388,7 +434,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     if (tcp_header->Fin || tcp_header->Rst) port_clear(sp);
                     if (was_direct)
                     {
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
                 }
@@ -442,14 +488,14 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 // Teardown of an untracked flow: nothing to decide (see the IPv4 path).
                 if (tcp_header->Fin || tcp_header->Rst)
                 {
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
 
 
                 if (!g_has_active_rules && g_connection_callback == NULL)
                 {
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
 
@@ -518,7 +564,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 if (action6 == RULE_ACTION_DIRECT)
                 {
                     port_set_direct(sp);
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
                 else if (action6 == RULE_ACTION_BLOCK)
@@ -551,14 +597,14 @@ DWORD WINAPI packet_processor(LPVOID arg)
             {
                 if (tcp_header->DstPort != htons(g_local_relay_port))
                 {
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
             }
 
         ipv6_send:
             WinDivertHelperCalcChecksums(packet, packet_len, &addr, 0);
-            WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+            accept_packet(&accepted, packet, packet_len, &addr);
             continue;
         }
 
@@ -601,7 +647,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                          is_proxy_udp_endpoint(ip_header->SrcAddr, ntohs(udp_header->SrcPort)))
                 {
                     // relay <-> proxy UDP relay traffic: never redirect or evaluate
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
                 else if (udp_flow_validate(ntohs(udp_header->SrcPort), FALSE, ip_header->DstAddr, NULL, ntohs(udp_header->DstPort)))
@@ -634,14 +680,14 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     if (!g_has_active_rules && g_connection_callback == NULL)
                     {
                         // No rules and no logging - pass through immediately (no checksum needed for unmodified packets)
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
 
                     // Known DIRECT flow (decided within the last few seconds): skip the lookup.
                     if (udp_direct_cached(FALSE, &dest_ip, src_port, dest_port))
                     {
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
 
@@ -746,7 +792,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                         // DIRECT (or no matching rule): the packet is unmodified, so send it
                         // as-is. Recomputing checksums on an untouched packet is wasteful and
                         // can conflict with NIC checksum offload on some drivers (see #161).
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
                 }
@@ -766,7 +812,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                             snoop_dns_response(udp_payload, udp_payload_len);
                     }
                     // Unmodified packet no checksum needed
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
 
@@ -774,7 +820,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
 
             // Modified UDP packet calculate checksums
             WinDivertHelperCalcChecksums(packet, packet_len, &addr, 0);
-            WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+            accept_packet(&accepted, packet, packet_len, &addr);
             continue;
         }        // TCP packets only from here
         if (tcp_header == NULL)
@@ -795,7 +841,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 if (sp != g_local_relay_port &&
                     is_proxy_server_endpoint(ip_header->DstAddr, ntohs(tcp_header->DstPort)))
                 {
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
 
@@ -820,7 +866,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                         port_clear(sp);
                     if (was_direct)
                     {
-                        WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                        accept_packet(&accepted, packet, packet_len, &addr);
                         continue;
                     }
                     // For PROXY/BLOCK decisions the connection was already added on the
@@ -894,14 +940,14 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 // an expensive lookup that also re-cached a stale DIRECT verdict for the port.
                 if (tcp_header->Fin || tcp_header->Rst)
                 {
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
 
                 // avoid rule pocess and packet process if no rules
                 if (!g_has_active_rules && g_connection_callback == NULL)
                 {
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
 
@@ -969,7 +1015,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     // fast-path at the top of the outbound branch (zero kernel calls).
                     port_set_direct(src_port);
                     // Unmodified packet no checksum needed
-                    WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                    accept_packet(&accepted, packet, packet_len, &addr);
                     continue;
                 }
                 else if (action == RULE_ACTION_BLOCK)
@@ -1017,17 +1063,14 @@ DWORD WINAPI packet_processor(LPVOID arg)
             if (tcp_header->DstPort != htons(g_local_relay_port))
             {
                 // Unmodified return packet no checksum needed
-                WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
+                accept_packet(&accepted, packet, packet_len, &addr);
                 continue;
             }
         }
 
         // Modified TCP packet calculate checksums
         WinDivertHelperCalcChecksums(packet, packet_len, &addr, 0);
-        if (!WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr))
-        {
-            log_message("Failed to send packet (%lu)", GetLastError());
-        }
+        accept_packet(&accepted, packet, packet_len, &addr);
     }
 
     return 0;
