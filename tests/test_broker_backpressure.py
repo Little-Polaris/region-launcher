@@ -1,5 +1,4 @@
-"""Check that a congested upload cannot block responses on the same broker stream."""
-import os
+"""Exercise congested uploads and an idle persistent broker stream."""
 from pathlib import Path
 import socket
 import subprocess
@@ -8,8 +7,17 @@ import threading
 import time
 
 
-def client():
+def client(scenario):
     with socket.create_connection(("203.0.113.42", 443), timeout=5) as stream:
+        if scenario == "idle":
+            stream.settimeout(20)
+            stream.sendall(b"A")
+            assert stream.recv(1) == b"B"
+            stream.sendall(b"C")
+            stream.shutdown(socket.SHUT_WR)
+            assert stream.recv(1) == b"D"
+            assert stream.recv(1) == b""
+            return
         def flood():
             try:
                 stream.sendall(bytes(32 * 1024 * 1024))
@@ -20,13 +28,13 @@ def client():
         assert stream.recv(1) == b"K"
 
 
-def verify(harness, hook):
+def verify(harness, hook, scenario):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(8)
-        args = subprocess.list2cmdline([str(Path(__file__).resolve()), "--client"])
+        args = subprocess.list2cmdline([str(Path(__file__).resolve()), "--client", scenario])
         with subprocess.Popen([harness, hook, sys.executable, args, str(listener.getsockname()[1])]) as probe:
             with listener.accept()[0] as stream, stream.makefile("rb") as reader:
                 stream.settimeout(5)
@@ -34,14 +42,25 @@ def verify(harness, hook):
                 stream.sendall(bytes([5, 0]))
                 assert reader.read(10) == bytes([5, 1, 0, 1, 203, 0, 113, 42, 1, 187])
                 stream.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 1]))
-                assert reader.read(1) == bytes(1)
-                time.sleep(1)
-                stream.sendall(b"K")
+                if scenario == "idle":
+                    assert reader.read(1) == b"A"
+                    time.sleep(12)
+                    stream.sendall(b"B")
+                    assert reader.read(1) == b"C"
+                    assert reader.read(1) == b""
+                    stream.sendall(b"D")
+                    stream.shutdown(socket.SHUT_WR)
+                else:
+                    assert reader.read(1) == bytes(1)
+                    time.sleep(1)
+                    stream.sendall(b"K")
                 assert probe.wait(timeout=8) == 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--client"]:
-        client()
+    if sys.argv[1:2] == ["--client"]:
+        client(sys.argv[2])
     else:
-        verify(*sys.argv[1:])
+        for scenario in ("congested", "idle"):
+            verify(*sys.argv[1:], scenario)
+            print(scenario, "passed", flush=True)
