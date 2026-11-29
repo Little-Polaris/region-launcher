@@ -66,11 +66,30 @@ def lan(tools, host, address, udp, reverse, observe_client=None):
 def public_upload(size=16 * 1024 * 1024):
     payload = os.urandom(size)
     conn = http.client.HTTPSConnection("speed.cloudflare.com", timeout=45)
+    peer = "unknown"
+    sent = 0
+    stage = "connect"
+    attempt = time.monotonic()
     try:
         conn.connect()
         peer = conn.sock.getpeername()[0]
         start = time.monotonic()
-        conn.request("POST", "/__up", body=payload, headers={"Content-Type": "application/octet-stream"})
+        stage = "headers"
+        conn.putrequest("POST", "/__up")
+        conn.putheader("Content-Type", "application/octet-stream")
+        conn.putheader("Content-Length", str(size))
+        conn.endheaders()
+        stage = "body"
+        view = memoryview(payload)
+        while sent < size:
+            remaining = 120 - (time.monotonic() - attempt)
+            if remaining <= 0:
+                raise TimeoutError("Upload deadline exceeded")
+            conn.sock.settimeout(min(45, remaining))
+            chunk = view[sent:sent + 65536]
+            conn.send(chunk)
+            sent += len(chunk)
+        stage = "response"
         response = conn.getresponse()
         response.read()
         elapsed = time.monotonic() - start
@@ -78,5 +97,8 @@ def public_upload(size=16 * 1024 * 1024):
             raise ValueError(f"Upload returned HTTP {response.status}")
         return {"bytes": size, "seconds": elapsed, "mbps": 8 * size / elapsed / 1e6,
                 "peer": peer, "colo": response.getheader("cf-ray", "").split("-")[-1]}
+    except OSError as exc:
+        raise RuntimeError(f"HTTPS {stage} failed at {peer} after {time.monotonic()-attempt:.1f}s; "
+                           f"completed local writes {sent}/{size} bytes: {exc}") from exc
     finally:
         conn.close()
