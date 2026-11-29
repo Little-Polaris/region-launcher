@@ -279,6 +279,14 @@ static DWORD WINAPI relay(void* opaque) {
     finished.notify_all();
     return 0;
 }
+static void sendReply(HANDLE pipe, ConnectReply& reply) {
+    if (PipeIO(pipe, &reply, sizeof(reply), true, brokerStop)) {
+        // DisconnectNamedPipe discards unread bytes. The client closes its end
+        // after reading the reply. Wait for that close with the normal I/O deadline.
+        BYTE unused;
+        PipeIO(pipe, &unused, sizeof(unused), false, brokerStop);
+    }
+}
 static void serve(HANDLE pipe) {
     ConnectRequest request; ConnectReply reply;
     ULONG pid = 0; BOOL inside = FALSE;
@@ -290,7 +298,7 @@ static void serve(HANDLE pipe) {
     if (request.protocol == 3) {
         { std::lock_guard<std::mutex> lock(stateLock); auto found = udpFlows.find(request.port);
           if (found != udpFlows.end() && found->second->base.pid == pid) SetEvent(found->second->cancel); }
-        reply.error = 0; PipeIO(pipe, &reply, sizeof(reply), true, brokerStop); return;
+        reply.error = 0; sendReply(pipe, reply); return;
     }
     if ((request.protocol != SOCK_STREAM && request.protocol != SOCK_DGRAM) || !request.address ||
         ((ntohl(request.address) >> 24) == 127 && !(dnsAddress && request.port == htons(53)))) return;
@@ -317,7 +325,7 @@ static void serve(HANDLE pipe) {
         }
     }
     reply.error = 0; reply.port = local.sin_port;
-    PipeIO(pipe, &reply, sizeof(reply), true, brokerStop);
+    sendReply(pipe, reply);
 }
 bool StartConnectBroker(const std::wstring& name, HANDLE job, USHORT port) {
     WSADATA data; if (WSAStartup(MAKEWORD(2, 2), &data)) return false;

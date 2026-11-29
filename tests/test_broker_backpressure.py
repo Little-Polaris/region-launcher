@@ -1,7 +1,9 @@
 """Exercise backpressure, sustained duplex traffic, and idle broker streams."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -30,6 +32,12 @@ def duplex(stream, reader, outgoing, incoming):
 
 
 def client(scenario):
+    if scenario == "delayed-reply":
+        with open(os.environ["REGION_LAUNCHER_CONNECT_PIPE"], "r+b", buffering=0) as pipe:
+            pipe.write(struct.pack("<IIHH", 2, 0, 1, 3))
+            time.sleep(0.2)
+            assert pipe.read(8) == bytes(8)
+        return
     with socket.create_connection(("203.0.113.42", 443), timeout=5) as stream:
         if scenario == "duplex":
             with stream.makefile("rb") as reader:
@@ -62,6 +70,9 @@ def verify(harness, hook, scenario):
         listener.settimeout(8)
         args = subprocess.list2cmdline([str(Path(__file__).resolve()), "--client", scenario])
         with subprocess.Popen([harness, hook, sys.executable, args, str(listener.getsockname()[1])]) as probe:
+            if scenario == "delayed-reply":
+                assert probe.wait(timeout=8) == 0
+                return
             with listener.accept()[0] as stream, stream.makefile("rb") as reader:
                 stream.settimeout(5)
                 assert reader.read(3) == bytes([5, 1, 0])
@@ -89,6 +100,6 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--client"]:
         client(sys.argv[2])
     else:
-        for scenario in ("congested", "idle", "duplex"):
+        for scenario in ("delayed-reply", "congested", "idle", "duplex"):
             verify(*sys.argv[1:], scenario)
             print(scenario, "passed", flush=True)
