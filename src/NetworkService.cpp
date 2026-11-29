@@ -315,6 +315,10 @@ static int worker(int argc, WCHAR** argv) {
     for(HANDLE handle:h) CloseHandle(handle); return 0;
 }
 int wmain(int argc, WCHAR** argv) {
+    if (argc == 2 && !wcscmp(argv[1], L"--network-protocol")) {
+        printf("%lu\n", ProtocolVersion);
+        return 0;
+    }
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
     if(argc>1 && !wcscmp(argv[1],L"--worker")) return worker(argc,argv);
     SERVICE_TABLE_ENTRYW table[]={{const_cast<LPWSTR>(ServiceName),serviceMain},{nullptr,nullptr}};

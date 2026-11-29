@@ -8,6 +8,14 @@ $app = Join-Path $output 'app'
 $docs = Join-Path $output 'docs'
 $packages = Join-Path $output 'packages'
 $licenses = Join-Path $app 'licenses'
+$protocols = foreach ($component in 'RegionSession.exe','RegionNetworkService.exe') {
+    $protocol = & (Join-Path $bin $component) --network-protocol
+    if ($LASTEXITCODE -ne 0 -or @($protocol).Count -ne 1 -or $protocol -notmatch '^[1-9][0-9]*$') {
+        throw "Could not verify the network protocol of $component"
+    }
+    $protocol
+}
+if ($protocols[0] -ne $protocols[1]) { throw 'Session and service network protocols differ' }
 $version = ([xml](Get-Content "$root/src/RegionLauncher.csproj" -Raw)).Project.PropertyGroup.Version
 New-Item -ItemType Directory -Force -Path $app,$docs,$packages,$licenses | Out-Null
 $files = @('RegionLauncher.exe','RegionLauncher.dll','RegionLauncher.deps.json','RegionLauncher.runtimeconfig.json','YamlDotNet.dll','AntdUI.dll','RegionSession.exe','RegionHook.dll','RegionHook32.dll','RegionInject32.exe','RegionInject64.exe','RegionProbe.exe','RegionProbe32.exe','DnsProbe.exe','DnsProbe32.exe')

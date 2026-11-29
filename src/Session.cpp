@@ -266,6 +266,10 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     return rootExit == STILL_ACTIVE ? 1 : (int)rootExit;
 }
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && !wcscmp(argv[1], L"--network-protocol")) {
+        printf("%lu\n", ProtocolVersion);
+        return 0;
+    }
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (argc < 3) { fwprintf(stderr, L"Usage: RegionSession --run|--locale-test session.ini\n"); return 2; }
     WCHAR full[32768]; if (!GetFullPathNameW(argv[2], _countof(full), full, nullptr)) return 2; cfg = full;
