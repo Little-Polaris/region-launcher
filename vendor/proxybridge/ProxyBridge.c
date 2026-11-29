@@ -1257,6 +1257,8 @@ static DWORD WINAPI fw_ensure_thread(LPVOID arg)
 static BOOL start_capture(BOOL tagged_job)
 {
     char filter[FILTER_BUFFER_SIZE];
+    char scoped[2 * FILTER_BUFFER_SIZE];
+    const char *capture_filter = filter;
     INT16 priority = 123;
 
     if (running)
@@ -1336,24 +1338,31 @@ static BOOL start_capture(BOOL tagged_job)
         g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT);
 
     if (tagged_job) {
-        // Preserve the complete legacy filter for DNS, loopback, IPv6, UDP,
-        // connection setup and the relay. Narrow only ordinary IPv4 TCP.
-        char scoped[FILTER_BUFFER_SIZE + 256];
+        // The job mark keeps managed flows under policy even on LAN destinations.
+        // Untagged public UDP must still be classified until ownership is known.
         int len = snprintf(scoped, sizeof(scoped),
-            "(%s) and (not ip or not tcp or loopback or tcp.Syn or tcp.SrcPort == 53 or tcp.DstPort == 53 "
-            "or tcp.SrcPort == %u or tcp.DstPort == %u or (ip.TOS >= %u and ip.TOS <= %u))",
-            filter, (unsigned)g_local_relay_port, (unsigned)g_local_relay_port,
-            REGION_JOB_DSCP * 4u, REGION_JOB_DSCP * 4u + 3u);
-        if (len < 0 || (size_t)len >= sizeof(filter)) {
+            "(%s) and (not ip or loopback or (ip.TOS >= %u and ip.TOS <= %u) "
+            "or (tcp and (tcp.Syn or tcp.SrcPort == 53 or tcp.DstPort == 53 "
+            "or tcp.SrcPort == %u or tcp.DstPort == %u)) "
+            "or (udp and (not outbound or udp.SrcPort == 53 or udp.DstPort == 53 "
+            "or udp.SrcPort == %u or udp.DstPort == %u or ("
+            "(ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and "
+            "(ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and "
+            "(ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) and "
+            "(ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255)))))",
+            filter, REGION_JOB_DSCP * 4u, REGION_JOB_DSCP * 4u + 3u,
+            (unsigned)g_local_relay_port, (unsigned)g_local_relay_port,
+            (unsigned)LOCAL_UDP_RELAY_PORT, (unsigned)LOCAL_UDP_RELAY_PORT);
+        if (len < 0 || (size_t)len >= sizeof(scoped)) {
             ProxyBridge_Stop();
             return FALSE;
         }
-        memcpy(filter, scoped, (size_t)len + 1);
+        capture_filter = scoped;
     }
 
     // Note: Added 'loopback' to filter to capture localhost (127.x.x.x) traffic
     // This enables proxying local connections for MITM scenarios
-    windivert_handle = WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, priority, 0);
+    windivert_handle = WinDivertOpen(capture_filter, WINDIVERT_LAYER_NETWORK, priority, 0);
     if (windivert_handle == INVALID_HANDLE_VALUE)
     {
         DWORD wd_err = GetLastError();
