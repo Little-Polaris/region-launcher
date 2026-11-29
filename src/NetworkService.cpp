@@ -224,7 +224,17 @@ static void WINAPI serviceMain(DWORD, LPWSTR*) {
         BOOL connected = ConnectNamedPipe(pipe, &ov); DWORD err = connected ? 0 : GetLastError();
         if (err == ERROR_IO_PENDING) {
             HANDLE waits[] = {ov.hEvent, shutdownEvent};
-            DWORD waited = WaitForMultipleObjects(2, waits, FALSE, INFINITE), count = 0;
+            DWORD waited, count = 0;
+#ifdef REGION_VERIFY_SOCKET_GUARD
+            // A quiet session may outlive its last child. Reap exited processes
+            // without cancelling the pending connection or dropping live guards.
+            do {
+                waited = WaitForMultipleObjects(2, waits, FALSE, processGuards.empty() ? INFINITE : 5000);
+                if (waited == WAIT_TIMEOUT) releaseGuards(false);
+            } while (waited == WAIT_TIMEOUT);
+#else
+            waited = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+#endif
             if (waited == WAIT_OBJECT_0) connected = GetOverlappedResult(pipe, &ov, &count, FALSE);
             else { CancelIoEx(pipe, &ov); GetOverlappedResult(pipe, &ov, &count, TRUE); }
         } else if (err == ERROR_PIPE_CONNECTED) connected = TRUE;
