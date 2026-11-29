@@ -19,12 +19,13 @@ def matches(expr,tag=0,ecn=0,port=443,flags=16,udp=False,loop=False,dst=0xc63364
 assert matches(base) and not matches(scoped)
 assert all(matches(scoped,tag=42,ecn=i) for i in range(4))
 assert all(not matches(scoped,tag=i) for i in (0,41,43,63))
-assert all(matches(scoped,**case) for case in [dict(flags=2),dict(udp=True),dict(loop=True),dict(port=31400),dict(port=53)])
-for lo,hi in [(0x0a000000,0x0affffff),(0xac100000,0xac1fffff),(0xc0a80000,0xc0a8ffff),(0xa9fe0000,0xa9feffff)]:
-    for dst in (lo,hi):
-        assert matches(base,udp=True,dst=dst) and not matches(scoped,udp=True,dst=dst)
-        for opts in (dict(tag=42),dict(loop=True),dict(port=53),dict(sport=53),dict(port=31401),dict(sport=31401)):
-            assert matches(scoped,udp=True,dst=dst,**opts)
-    for dst in (lo-1,hi+1):
-        assert matches(scoped,udp=True,dst=dst)
-print("PASS scoped IPv4 UDP LAN boundaries, exceptions, public destinations and TCP regression")
+assert all(matches(scoped,**case) for case in [dict(flags=2),dict(loop=True),dict(port=31400),dict(port=53)])
+for dst in (0xc6336401, 0xc0a8d303):
+    for ecn in range(4):
+        assert matches(base,udp=True,dst=dst,ecn=ecn)
+        assert not matches(scoped,udp=True,dst=dst,ecn=ecn)
+        for tag in range(1,64):
+            assert matches(scoped,udp=True,dst=dst,tag=tag,ecn=ecn)
+    for opts in (dict(loop=True),dict(port=53),dict(sport=53),dict(port=31401),dict(sport=31401)):
+        assert matches(scoped,udp=True,dst=dst,**opts)
+print("PASS: scoped IPv4 UDP, DSCP and ECN combinations, DNS, relay and TCP")

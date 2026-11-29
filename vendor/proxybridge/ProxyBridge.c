@@ -1338,18 +1338,14 @@ static BOOL start_capture(BOOL tagged_job)
         g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT);
 
     if (tagged_job) {
-        // The job mark keeps managed flows under policy even on LAN destinations.
-        // Untagged public UDP must still be classified until ownership is known.
+        // Job QoS is verified before this filter is enabled. Keep all non-default
+        // UDP DSCP classes under inspection, including the managed job mark.
         int len = snprintf(scoped, sizeof(scoped),
             "(%s) and (not ip or loopback or (ip.TOS >= %u and ip.TOS <= %u) "
             "or (tcp and (tcp.Syn or tcp.SrcPort == 53 or tcp.DstPort == 53 "
             "or tcp.SrcPort == %u or tcp.DstPort == %u)) "
-            "or (udp and (not outbound or udp.SrcPort == 53 or udp.DstPort == 53 "
-            "or udp.SrcPort == %u or udp.DstPort == %u or ("
-            "(ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and "
-            "(ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and "
-            "(ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) and "
-            "(ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255)))))",
+            "or (udp and (not outbound or ip.TOS >= 4 or udp.SrcPort == 53 or udp.DstPort == 53 "
+            "or udp.SrcPort == %u or udp.DstPort == %u)))",
             filter, REGION_JOB_DSCP * 4u, REGION_JOB_DSCP * 4u + 3u,
             (unsigned)g_local_relay_port, (unsigned)g_local_relay_port,
             (unsigned)LOCAL_UDP_RELAY_PORT, (unsigned)LOCAL_UDP_RELAY_PORT);
