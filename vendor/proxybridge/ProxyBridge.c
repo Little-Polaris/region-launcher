@@ -1256,8 +1256,8 @@ static DWORD WINAPI fw_ensure_thread(LPVOID arg)
 
 static BOOL start_capture(BOOL tagged_job)
 {
-    char filter[FILTER_BUFFER_SIZE];
-    char scoped[2 * FILTER_BUFFER_SIZE];
+    char filter[2 * FILTER_BUFFER_SIZE];
+    char scoped[3 * FILTER_BUFFER_SIZE];
     const char *capture_filter = filter;
     INT16 priority = 123;
 
@@ -1324,7 +1324,7 @@ static BOOL start_capture(BOOL tagged_job)
     // DHCP is deliberately excluded at the filter level so those packets never enter
     // ProxyBridge at all. DHCP is link-local broadcast (0.0.0.0 -> 255.255.255.255) and
     // #161  DHCPv4: client 68 / server 67     DHCPv6: client 546 / server 547
-    snprintf(filter, sizeof(filter),
+    int filter_len = snprintf(filter, sizeof(filter),
         "not impostor and ("
         "(tcp and (outbound or loopback or (tcp.DstPort == %d or tcp.SrcPort == %d))) or "
         "(udp and (outbound or loopback or (udp.DstPort == %d or udp.SrcPort == %d)) and "
@@ -1333,9 +1333,23 @@ static BOOL start_capture(BOOL tagged_job)
         "(ipv6 and udp and not outbound and udp.SrcPort == 53) or "
         "(ipv6 and tcp and (outbound or loopback or (tcp.DstPort == %d or tcp.SrcPort == %d))) or "
         "(ipv6 and udp and (outbound or loopback or (udp.DstPort == %d or udp.SrcPort == %d)) and "
-            "udp.SrcPort != 546 and udp.DstPort != 546 and udp.SrcPort != 547 and udp.DstPort != 547))",
+            "udp.SrcPort != 546 and udp.DstPort != 546 and udp.SrcPort != 547 and udp.DstPort != 547)) "
+        // Direct IPv4 LAN traffic never needs userspace forwarding. DNS and
+        // relay traffic still need the existing translation in both directions.
+        "and (not ip or not outbound or loopback "
+        "or (tcp and (tcp.SrcPort == 53 or tcp.DstPort == 53 or tcp.SrcPort == %d or tcp.DstPort == %d)) "
+        "or (udp and (udp.SrcPort == 53 or udp.DstPort == 53 or udp.SrcPort == %d or udp.DstPort == %d)) "
+        "or ((ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) "
+        "and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) "
+        "and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) "
+        "and (ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255)))",
+        g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT,
         g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT,
         g_local_relay_port, g_local_relay_port, LOCAL_UDP_RELAY_PORT, LOCAL_UDP_RELAY_PORT);
+    if (filter_len < 0 || (size_t)filter_len >= sizeof(filter)) {
+        ProxyBridge_Stop();
+        return FALSE;
+    }
 
     if (tagged_job) {
         // Job QoS is verified before this filter is enabled. Keep all non-default

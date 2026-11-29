@@ -4,9 +4,9 @@ src=(root/'vendor/proxybridge/ProxyBridge.c').read_text(encoding='utf-8')
 def fmt(start,end):
     section=src.split(start,1)[1].split(end,1)[0]
     return ''.join(re.findall(r'"([^"\n]+)"',section))
-base=fmt('snprintf(filter, sizeof(filter),','g_local_relay_port,')%(31400,31400,31401,31401,31400,31400,31401,31401)
+base=fmt('snprintf(filter, sizeof(filter),','g_local_relay_port,')%((31400,31400,31401,31401)*3)
 scoped=fmt('snprintf(scoped, sizeof(scoped),','filter, REGION_JOB_DSCP')%(base,168,171,31400,31400,31401,31401)
-assert len(scoped)<2048
+assert len(base)<2048 and len(scoped)<3072
 w=c.WinDLL(str(root/'vendor/windivert/WinDivert-2.2.2-A/x64/WinDivert.dll'),use_last_error=True)
 fn=w.WinDivertHelperEvalFilter
 fn.argtypes=[c.c_char_p,c.c_void_p,c.c_uint,c.c_void_p]
@@ -22,10 +22,16 @@ assert all(not matches(scoped,tag=i) for i in (0,41,43,63))
 assert all(matches(scoped,**case) for case in [dict(flags=2),dict(loop=True),dict(port=31400),dict(port=53)])
 for dst in (0xc6336401, 0xc0a8d303):
     for ecn in range(4):
-        assert matches(base,udp=True,dst=dst,ecn=ecn)
+        assert matches(base,udp=True,dst=dst,ecn=ecn) == (dst == 0xc6336401)
         assert not matches(scoped,udp=True,dst=dst,ecn=ecn)
         for tag in range(1,64):
-            assert matches(scoped,udp=True,dst=dst,tag=tag,ecn=ecn)
+            assert matches(scoped,udp=True,dst=dst,tag=tag,ecn=ecn) == (dst == 0xc6336401)
     for opts in (dict(loop=True),dict(port=53),dict(sport=53),dict(port=31401),dict(sport=31401)):
         assert matches(scoped,udp=True,dst=dst,**opts)
 print("PASS: scoped IPv4 UDP, DSCP and ECN combinations, DNS, relay and TCP")
+for udp in (False,True):
+    for dst in (0x0a000000,0x0affffff,0xac100000,0xac1fffff,0xc0a80000,0xc0a8ffff,0xa9fe0000,0xa9feffff):
+        assert not matches(base,udp=udp,dst=dst,tag=42,flags=2)
+        assert matches(base,udp=udp,dst=dst,port=53)
+    for dst in (0x09ffffff,0x0b000000,0xac0fffff,0xac200000,0xc0a7ffff,0xc0a90000,0xa9fdffff,0xa9ff0000,0x64400000):
+        assert matches(base,udp=udp,dst=dst)
