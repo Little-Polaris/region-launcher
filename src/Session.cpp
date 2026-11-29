@@ -85,8 +85,24 @@ static HANDLE requestNetwork(HANDLE ready, HANDLE stop) {
         request.dns = address.S_un.S_addr;
     }
     NetworkReply reply;
-    if (!exchangeNetwork(request, reply)) return nullptr;
+    if (!exchangeNetwork(request, reply)) {
+        DWORD failure = GetLastError();
+#ifdef REGION_VERIFY_SOCKET_GUARD
+        fwprintf(stderr, L"Service pipe exchange failed before a reply.\n");
+#endif
+        SetLastError(failure); return nullptr;
+    }
     if (reply.version != ProtocolVersion || reply.error || !reply.worker) {
+#ifdef REGION_VERIFY_SOCKET_GUARD
+        if (reply.version == ProtocolVersion && reply.error) {
+            const wchar_t* stages[] = {L"request validation", L"pipe identity", L"caller token",
+                L"opening caller process", L"process token", L"job handle or owner",
+                L"ready event handle or owner", L"stop event handle or owner", L"job policy or ready event",
+                L"worker handles", L"creating worker", L"returning worker handle"};
+            if (reply.worker < _countof(stages))
+                fwprintf(stderr, L"Service rejected request at: %ls\n", stages[reply.worker]);
+        }
+#endif
         SetLastError(reply.error ? reply.error : ERROR_INVALID_DATA); return nullptr;
     }
     return (HANDLE)(uintptr_t)reply.worker;

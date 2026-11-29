@@ -122,16 +122,30 @@ static NetworkReply startWorker(HANDLE pipe, const NetworkRequest& request) {
         (request.dns && (ntohl(request.dns) >> 24) != 127)) { reply.error = ERROR_INVALID_PARAMETER; return reply; }
     if (activeWorker && WaitForSingleObject(activeWorker, 0) != WAIT_OBJECT_0) { reply.error = ERROR_BUSY; return reply; }
     finishWorker();
+    // Verification diagnostics travel in the unused worker slot of failed replies.
+    enum Stage : uint64_t { pipeIdentity = 1, callerToken, openCaller, processToken,
+        jobHandle, readyHandle, stopHandle, jobPolicy, workerHandles, createWorker, returnWorker };
+    auto stage = [&](Stage value) {
+#ifdef REGION_VERIFY_SOCKET_GUARD
+        reply.worker = static_cast<uint64_t>(value);
+#endif
+    };
+    stage(pipeIdentity);
     ULONG pid = 0;
     if (!GetNamedPipeClientProcessId(pipe, &pid) || !ImpersonateNamedPipeClient(pipe)) { reply.error = ERROR_ACCESS_DENIED; return reply; }
     HANDLE token = nullptr, client = nullptr;
+    stage(callerToken);
     bool authorized = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) && userMatches(token);
     if (token) CloseHandle(token);
     // Opening while impersonating avoids granting access the caller did not have.
-    if (authorized) client = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    if (authorized) {
+        stage(openCaller);
+        client = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    }
     if (!RevertToSelf()) ExitProcess(ERROR_ACCESS_DENIED);
     if (!client) { reply.error = ERROR_ACCESS_DENIED; return reply; }
     token = nullptr;
+    stage(processToken);
     authorized = OpenProcessToken(client, TOKEN_QUERY, &token) && userMatches(token);
     if (token) CloseHandle(token);
     HANDLE handles[6] = {}; // job, ready, stop, actual client process, service shutdown, service process
@@ -144,19 +158,23 @@ static NetworkReply startWorker(HANDLE pipe, const NetworkRequest& request) {
 #endif
     const DWORD access[] = {tagAccess | JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE | READ_CONTROL, EVENT_MODIFY_STATE | READ_CONTROL, SYNCHRONIZE | READ_CONTROL};
     for (int i = 0; authorized && i < 3; ++i) {
+        stage(static_cast<Stage>(jobHandle + i));
         authorized = DuplicateHandle(client, (HANDLE)(uintptr_t)source[i], GetCurrentProcess(), &handles[i], access[i], TRUE, 0) && owned(handles[i]);
     }
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {}; JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting = {};
+    if (authorized) stage(jobPolicy);
     authorized = authorized && QueryInformationJobObject(handles[0], JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) &&
         QueryInformationJobObject(handles[0], JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr) && !accounting.TotalProcesses &&
         (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) &&
         !(limits.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) && ResetEvent(handles[1]);
     if (!authorized) { reply.error = ERROR_ACCESS_DENIED; cleanup(); return reply; }
+    stage(workerHandles);
     if (!DuplicateHandle(GetCurrentProcess(), client, GetCurrentProcess(), &handles[3], SYNCHRONIZE, TRUE, 0) ||
         !DuplicateHandle(GetCurrentProcess(), shutdownEvent, GetCurrentProcess(), &handles[4], SYNCHRONIZE, TRUE, 0) ||
         !DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &handles[5], SYNCHRONIZE, TRUE, 0)) {
         reply.error = GetLastError(); cleanup(); return reply;
     }
+    stage(createWorker);
     auto exe = directory() + L"\\RegionNetworkService.exe";
     std::wstring command = L"\"" + exe + L"\" --worker";
     for (HANDLE h : handles) command += L" " + std::to_wstring((uintptr_t)h);
@@ -171,6 +189,7 @@ static NetworkReply startWorker(HANDLE pipe, const NetworkRequest& request) {
             nullptr, directory().c_str(), &si.StartupInfo, &pi);
     reply.error = created ? 0 : GetLastError(); DeleteProcThreadAttributeList(si.lpAttributeList);
     if (created) {
+        stage(returnWorker);
         HANDLE remote = nullptr;
         if (!DuplicateHandle(GetCurrentProcess(), pi.hProcess, client, &remote, SYNCHRONIZE, FALSE, 0)) {
             reply.error = GetLastError(); TerminateJobObject(handles[0], 1); TerminateProcess(pi.hProcess, 1); CloseHandle(pi.hProcess);
