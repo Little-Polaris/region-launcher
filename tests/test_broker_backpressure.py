@@ -1,4 +1,5 @@
-"""Exercise congested uploads and an idle persistent broker stream."""
+"""Exercise backpressure, sustained duplex traffic, and idle broker streams."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import socket
 import subprocess
@@ -7,8 +8,33 @@ import threading
 import time
 
 
+def duplex(stream, reader, outgoing, incoming):
+    def send_blocks():
+        for sequence in range(256):
+            stream.sendall(bytes([outgoing, sequence]) * 16384)
+        if outgoing == 1:
+            stream.shutdown(socket.SHUT_WR)
+
+    stream.settimeout(10)
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        sent = writer.submit(send_blocks)
+        for sequence in range(256):
+            assert reader.read(32768) == bytes([incoming, sequence]) * 16384
+            time.sleep(0.02)
+        sent.result()
+        if outgoing == 2:
+            assert reader.read(1) == b""
+            stream.shutdown(socket.SHUT_WR)
+        else:
+            assert reader.read(1) == b""
+
+
 def client(scenario):
     with socket.create_connection(("203.0.113.42", 443), timeout=5) as stream:
+        if scenario == "duplex":
+            with stream.makefile("rb") as reader:
+                duplex(stream, reader, 1, 2)
+            return
         if scenario == "idle":
             stream.settimeout(20)
             stream.sendall(b"A")
@@ -42,7 +68,9 @@ def verify(harness, hook, scenario):
                 stream.sendall(bytes([5, 0]))
                 assert reader.read(10) == bytes([5, 1, 0, 1, 203, 0, 113, 42, 1, 187])
                 stream.sendall(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 1]))
-                if scenario == "idle":
+                if scenario == "duplex":
+                    duplex(stream, reader, 2, 1)
+                elif scenario == "idle":
                     assert reader.read(1) == b"A"
                     time.sleep(12)
                     stream.sendall(b"B")
@@ -61,6 +89,6 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--client"]:
         client(sys.argv[2])
     else:
-        for scenario in ("congested", "idle"):
+        for scenario in ("congested", "idle", "duplex"):
             verify(*sys.argv[1:], scenario)
             print(scenario, "passed", flush=True)
