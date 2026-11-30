@@ -38,6 +38,8 @@ def lan(tools, host, address, udp, reverse, observe_client=None):
                 args += ["-u", "-b", "1200M", "-l", "1400"]
             if reverse:
                 args.append("--reverse")
+                if udp:
+                    args += ["-i", "1"]
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as client:
                 try:
                     if observe_client:
@@ -59,6 +61,9 @@ def lan(tools, host, address, udp, reverse, observe_client=None):
     full = [(float(duration), float(rate)) for duration, rate in rates if float(duration) >= 5]
     if len(full) != 1:
         raise ValueError("No unique receiver summary: " + receiver[-1000:])
+    # iperf2 can include its shutdown wait in a reverse UDP receiver summary.
+    if udp and reverse and abs(full[0][0] - 6) > 0.25:
+        raise ValueError(f"Receiver interval {full[0][0]}s differs from the 6s UDP test:\n{receiver}")
     return {"receiver_seconds": full[0][0], "receiver_mbps": full[0][1],
             "client": output, "client_pid": client.pid, "debian": remote}
 
