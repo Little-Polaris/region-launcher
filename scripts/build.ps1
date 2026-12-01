@@ -1,4 +1,4 @@
-param([string]$BinDirectory = '')
+param([string]$BinDirectory = '', [switch]$SocketGuard)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $build = Join-Path $root 'build'
@@ -6,9 +6,25 @@ $bin = if ($BinDirectory) { [IO.Path]::GetFullPath($BinDirectory) } else { Join-
 if (!$bin.StartsWith($build + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Build output must stay under build/' }
 New-Item -ItemType Directory -Force -Path $build,$bin | Out-Null
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (!$vs) { throw 'Visual Studio C++ compiler not found' }
-& (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+$vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+$localSdk = Join-Path $build 'toolchains/dotnet-10'
+if (Test-Path (Join-Path $localSdk 'dotnet.exe')) { $env:Path = "$localSdk;$env:Path" }
+$originalPath = $env:Path
+function Set-CompilerEnvironment([string]$arch) {
+    if ($vs) {
+        & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch $arch -HostArch amd64 -SkipAutomaticLocation
+        return
+    }
+    $portable = Join-Path $build 'toolchains/msvc-portable/msvc'
+    $vc = Join-Path $portable 'VC/Tools/MSVC/14.44.35207'
+    $kit = Join-Path $portable 'Windows Kits/10'
+    $sdk = '10.0.26100.0'
+    $target = if ($arch -eq 'amd64') { 'x64' } else { $arch }
+    $env:Path = "$vc/bin/Hostx64/$target;$kit/bin/$sdk/x64;$originalPath"
+    $env:INCLUDE = "$vc/include;$kit/Include/$sdk/ucrt;$kit/Include/$sdk/shared;$kit/Include/$sdk/um"
+    $env:LIB = "$vc/lib/$target;$kit/Lib/$sdk/ucrt/$target;$kit/Lib/$sdk/um/$target"
+}
+Set-CompilerEnvironment amd64
 if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'Compiler environment initialization failed' }
 $detours = Join-Path $root 'vendor/detours'
 $pb = Join-Path $root 'vendor/proxybridge'
@@ -19,8 +35,16 @@ if (!(Test-Path -LiteralPath $wd)) {
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $root 'vendor/windivert')
 }
 function RunCompiler([string[]]$CompilerArgs) {
-    & cl.exe @CompilerArgs
-    if ($LASTEXITCODE) { throw 'C++ compilation failed' }
+    if ($SocketGuard) { $CompilerArgs = @('/DREGION_VERIFY_SOCKET_GUARD') + $CompilerArgs }
+    if (!$vs -and $CompilerArgs -contains '/link') { $CompilerArgs += '/NODEFAULTLIB:OLDNAMES.lib' }
+    if (!$vs) {
+        $clang = (Get-ChildItem "$build/toolchains/llvm" -Recurse -Filter clang-cl.exe | Select-Object -First 1).FullName
+        $triple = if ($env:LIB -match 'lib[/\\]x86;') { 'i686' } else { 'x86_64' }
+        & $clang "--target=$triple-pc-windows-msvc" '-fuse-ld=lld' @CompilerArgs
+    } else {
+        & cl.exe @CompilerArgs
+    }
+    if ($LASTEXITCODE) { throw "C++ compilation failed ($LASTEXITCODE): $CompilerArgs" }
 }
 Push-Location $build
 try {
@@ -52,7 +76,7 @@ try {
     }
     $x86 = Join-Path $build 'x86'
     New-Item -ItemType Directory -Force -Path $x86 | Out-Null
-    & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch x86 -HostArch amd64 -SkipAutomaticLocation
+    Set-CompilerEnvironment x86
     Push-Location $x86
     try {
         $sources = @('detours.cpp','modules.cpp','disasm.cpp','image.cpp','creatwth.cpp','disolx86.cpp','disolx64.cpp','disolia64.cpp','disolarm.cpp','disolarm64.cpp') | ForEach-Object { Join-Path $detours $_ }
