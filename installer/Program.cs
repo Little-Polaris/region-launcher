@@ -47,7 +47,7 @@ static class Program
                 bool upgrade = Installation.IsOwnedDirectory(root) || Installation.IsPortableDirectory(root);
                 var warning = SetupEngine.Install(new SetupEngine.Options(root, !Flag("/nodesktop"), upgrade),
                     new Progress<(double, string)>(p => Console.WriteLine(p.Item2)), CancellationToken.None);
-                if (warning != null) Console.Error.WriteLine(warning);
+                if (warning != null) { Console.Error.WriteLine(warning); return 1; }
                 return 0;
             } catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
         }

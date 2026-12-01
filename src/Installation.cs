@@ -167,7 +167,20 @@ static class Installation
         return key != null;
     }
 
-    public static ServiceState Service()
+    internal static bool ServiceFilesMatch(string package, string installed)
+    {
+        foreach (string name in new[] { "RegionNetworkService.exe", "ProxyBridgeCore.dll", "WinDivert.dll", "WinDivert64.sys" }) {
+            using var source = File.OpenRead(Path.Combine(package, name));
+            string destination = Path.Combine(installed, name);
+            if (!File.Exists(destination)) return false;
+            using var target = File.OpenRead(destination);
+            if (source.Length != target.Length ||
+                !System.Security.Cryptography.SHA256.HashData(source).AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(target))) return false;
+        }
+        return true;
+    }
+
+    public static ServiceState Service(string? root = null)
     {
         try {
             using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + ServiceName);
@@ -175,6 +188,8 @@ static class Installation
             string expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), ServiceName, "RegionNetworkService.exe");
             if (key.GetValue("ImagePath") is not string image ||
                 !string.Equals(image.Trim('"'), expected, StringComparison.OrdinalIgnoreCase))
+                return ServiceState.NeedsAttention;
+            if (root != null && !ServiceFilesMatch(Path.Combine(root, "install", "package"), Path.GetDirectoryName(expected)!))
                 return ServiceState.NeedsAttention;
             return ProbeService() ? ServiceState.Ready : ServiceState.NeedsAttention;
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
@@ -203,7 +218,7 @@ static class Installation
         byte[] reply = new byte[16];
         await pipe.ReadExactlyAsync(reply, token).ConfigureAwait(false);
         await pipe.WriteAsync(new byte[] { 1 }, token).ConfigureAwait(false);
-        return BitConverter.ToUInt32(reply, 0) == 87 && BitConverter.ToUInt32(reply, 4) == 1 && BitConverter.ToUInt64(reply, 8) == 0;
+        return BitConverter.ToUInt32(reply, 0) == 87 && (BitConverter.ToUInt32(reply, 4) is 1 or 0x53470002) && BitConverter.ToUInt64(reply, 8) == 0;
     }
 
     public static string ServiceText(ServiceState state) => state switch {

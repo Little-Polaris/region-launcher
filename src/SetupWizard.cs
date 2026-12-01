@@ -87,7 +87,7 @@ sealed class SetupWizard : Form
     {
         content.Controls.Add(Heading("后台网络服务"));
         content.Controls.Add(Body("后台服务负责接管所选程序的网络连接。安装或更新需要一次 Windows 管理员确认，之后日常使用无需管理员权限。"));
-        var state = Installation.Service();
+        var state = Installation.Service(host.InstallRoot);
         if (state == Installation.ServiceState.Ready) {
             content.Controls.Add(State(true, "已就绪", Installation.ServiceText(state)));
             return;
@@ -101,7 +101,7 @@ sealed class SetupWizard : Form
         var install = HomeTheme.Action(repair ? "修复后台服务" : "安装后台服务", AntdUI.TTypeMini.Primary, "SafetyCertificateOutlined");
         install.Margin = new(0, 0, 0, 8);
         install.Click += async (_, _) => {
-            if (Installation.Service() == Installation.ServiceState.Ready) { Show(index); return; }
+            if (Installation.Service(host.InstallRoot) == Installation.ServiceState.Ready) { Show(index); return; }
             serviceBusy = true; install.Loading = true; next.Enabled = back.Enabled = false;
             string? error = await Task.Run(() => Installation.RequestService(root, uninstall: false));
             serviceBusy = false; next.Enabled = back.Enabled = true;
