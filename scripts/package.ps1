@@ -39,6 +39,7 @@ if (Test-Path "$bin/proxy") {
         }
     }
 }
+Get-ChildItem "$root/vendor/dotnet-runtime" -Filter *.txt -File | Copy-Item -Destination $licenses -Force
 Copy-Item -LiteralPath "$root/LICENSE" -Destination "$licenses/RegionLauncher-MIT.txt" -Force
 Copy-Item -LiteralPath "$root/vendor/yamldotnet/LICENSE.txt" -Destination "$licenses/YamlDotNet-MIT.txt" -Force
 Copy-Item -LiteralPath "$root/vendor/antdui/LICENSE.txt" -Destination "$licenses/AntdUI-Apache-2.0.txt" -Force
