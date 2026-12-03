@@ -116,14 +116,6 @@ sealed class SetupForm : Form
         mode.MaximumSize = new(LogicalToDeviceUnits(600), 0);
         grid.Controls.Add(desktop, 0, 3);
         int row = 4;
-        if (!Installation.DesktopRuntimeInstalled()) {
-            var runtime = new AntdUI.Alert { TextTitle = "需要 .NET 10 桌面运行时", Text = "这台电脑尚未安装 .NET 10 Desktop Runtime x64，安装后才能打开 Region Launcher。",
-                Icon = AntdUI.TType.Warn, Radius = 8, Dock = DockStyle.Fill, Height = LogicalToDeviceUnits(66), Margin = new(3, 12, 3, 4) };
-            var get = HomeTheme.Link("打开 .NET 下载页", "LinkOutlined");
-            get.Click += (_, _) => Installation.OpenUrl(Installation.RuntimeDownloadPage);
-            grid.Controls.Add(runtime, 0, row); grid.SetColumnSpan(runtime, 2);
-            grid.Controls.Add(get, 0, row + 1); row += 2;
-        }
         var note = HomeTheme.Hint("安装完成后会检查后台网络服务：已是当前版本则跳过，否则请求一次 Windows 管理员确认来安装或更新。");
         note.MaximumSize = new(LogicalToDeviceUnits(600), 0); note.Margin = new(3, 14, 3, 0);
         grid.Controls.Add(note, 0, row); grid.SetColumnSpan(note, 2);
@@ -169,8 +161,6 @@ sealed class SetupForm : Form
             var hint = HomeTheme.Hint("可在开始菜单中找到 Region Launcher；卸载请使用 Windows“设置 → 应用 → 已安装的应用”。");
             hint.MaximumSize = new(width, 0); hint.Margin = new(0, 0, 0, 12);
             flow.Controls.Add(hint);
-            launch.Enabled = Installation.DesktopRuntimeInstalled();
-            if (!launch.Enabled) launch.Checked = false;
             flow.Controls.Add(launch);
         }
         return flow;

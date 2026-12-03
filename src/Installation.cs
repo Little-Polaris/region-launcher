@@ -404,17 +404,7 @@ static class Installation
         return WaitUntilClosed(all, TimeSpan.FromSeconds(10));
     }
 
-    public static bool DesktopRuntimeInstalled()
-    {
-        foreach (string? baseDir in new[] { Environment.GetEnvironmentVariable("DOTNET_ROOT"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet") }) {
-            if (string.IsNullOrEmpty(baseDir)) continue;
-            string shared = Path.Combine(baseDir, "shared", "Microsoft.WindowsDesktop.App");
-            if (Directory.Exists(shared) && Directory.EnumerateDirectories(shared, "10.*").Any()) return true;
-        }
-        return false;
-    }
 
-    public const string RuntimeDownloadPage = "https://dotnet.microsoft.com/download/dotnet/10.0";
 
     public static void OpenUrl(string url)
     {

@@ -18,10 +18,15 @@ $protocols = foreach ($component in 'RegionSession.exe','RegionNetworkService.ex
 if ($protocols[0] -ne $protocols[1]) { throw 'Session and service network protocols differ' }
 $version = ([xml](Get-Content "$root/src/RegionLauncher.csproj" -Raw)).Project.PropertyGroup.Version
 New-Item -ItemType Directory -Force -Path $app,$docs,$packages,$licenses | Out-Null
-$files = @('RegionLauncher.exe','RegionLauncher.dll','RegionLauncher.deps.json','RegionLauncher.runtimeconfig.json','YamlDotNet.dll','AntdUI.dll','RegionSession.exe','RegionHook.dll','RegionHook32.dll','RegionInject32.exe','RegionInject64.exe','RegionProbe.exe','RegionProbe32.exe','DnsProbe.exe','DnsProbe32.exe')
+$clientFiles = @(Get-Content -LiteralPath "$bin/client-files.txt" | ForEach-Object { $_.Replace('\','/') } | Where-Object { $_ -notlike '*.pdb' })
+foreach ($required in 'RegionLauncher.exe','coreclr.dll','hostfxr.dll','hostpolicy.dll','System.Windows.Forms.dll','PresentationFramework.dll') {
+    if ($required -notin $clientFiles) { throw "Missing standalone client dependency: $required" }
+}
+$files = $clientFiles + @('RegionSession.exe','RegionHook.dll','RegionHook32.dll','RegionInject32.exe','RegionInject64.exe','RegionProbe.exe','RegionProbe32.exe','DnsProbe.exe','DnsProbe32.exe')
 foreach ($file in $files) {
     $from = Join-Path $bin $file; $to = Join-Path $app $file
     if (!(Test-Path $to) -or (Get-FileHash $from).Hash -ne (Get-FileHash $to).Hash) {
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
         Copy-Item -LiteralPath $from -Destination $to -Force
     }
 }
@@ -59,9 +64,14 @@ Set-Content -LiteralPath "$output/SHA256SUMS.txt" -Value $hashes -Encoding utf8
 $stage = Join-Path "$root/build" ('package-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$stage/app" -Force | Out-Null
 try {
-foreach ($file in $files) { Copy-Item -LiteralPath "$app/$file" -Destination "$stage/app" }
+foreach ($file in $files) {
+    $target = Join-Path "$stage/app" $file
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+    Copy-Item -LiteralPath "$app/$file" -Destination $target
+}
 Copy-Item -LiteralPath $licenses -Destination "$stage/app" -Recurse
-if (Test-Path "$app/proxy") { Copy-Item -LiteralPath "$app/proxy" -Destination "$stage/app" -Recurse }
+New-Item -ItemType Directory -Path "$stage/app/proxy" -Force | Out-Null
+foreach ($name in 'mihomo.exe','LICENSE') { Copy-Item -LiteralPath "$app/proxy/$name" -Destination "$stage/app/proxy" }
 # Publish source documentation only; the live output may contain local diagnostics.
 New-Item -ItemType Directory -Path "$stage/docs" -Force | Out-Null
 Get-ChildItem -LiteralPath "$root/docs" -Filter '*.md' -File | Copy-Item -Destination "$stage/docs"

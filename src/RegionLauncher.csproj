@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>RegionLauncher</AssemblyName>
-    <Version>0.14.5</Version>
+    <Version>0.15.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets/RegionLauncher.ico</ApplicationIcon>
@@ -17,4 +17,7 @@
     <PackageReference Include="AntdUI" Version="2.4.20" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
   </ItemGroup>
+  <Target Name="RecordStandaloneFiles" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <WriteLinesToFile File="$(PublishDir)/client-files.txt" Lines="@(ResolvedFileToPublish->'%(RelativePath)')" Overwrite="true" />
+  </Target>
 </Project>

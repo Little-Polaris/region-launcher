@@ -35,7 +35,7 @@ Region Launcher 将程序路径、启动参数和地区设置保存为可复用�
 
 ## 安装
 
-运行环境：**Windows 11 x64**、[.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)。
+运行环境：**Windows 11 x64**。安装包和便携版均自带 .NET 10 桌面运行时。
 
 **安装程序（推荐）**
 

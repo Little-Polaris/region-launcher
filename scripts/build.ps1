@@ -90,7 +90,7 @@ try {
         RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/DatagramProbe.cpp'),'/link','ws2_32.lib',"/OUT:$build/DatagramProbe32.exe")
         RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/HttpProbe.cpp'),'/link','winhttp.lib',"/OUT:$build/HttpProbe32.exe")
     } finally { Pop-Location }
-    & dotnet publish (Join-Path $root 'src/RegionLauncher.csproj') -c Release -o $bin --nologo
+    & dotnet publish (Join-Path $root 'src/RegionLauncher.csproj') -c Release -r win-x64 --self-contained true -o $bin --nologo
     if ($LASTEXITCODE) { throw 'Launcher compilation failed' }
 } finally { Pop-Location }
 Write-Output "Built: $bin"
