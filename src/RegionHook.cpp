@@ -216,7 +216,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (zone.DynamicDaylightTimeDisabled) {
         zone.DaylightDate = {}; zone.StandardDate = {}; zone.DaylightBias = 0;
     }
-    if (!RegionRegistry::initialize(locale, geo, region, zone)) return FALSE;
+    if (!RegionRegistry::reading.initialize() || !RegionRegistry::initialize(locale, geo, region, zone)) return FALSE;
     if (DetourTransactionBegin() != NO_ERROR) return FALSE;
     DetourUpdateThread(GetCurrentThread());
     LONG status = NO_ERROR;

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include "detours.h"
+#include "HookThreadFlag.h"
 
 // Read-only overlays in this process. No registry key or value is written.
 namespace RegionRegistry {
@@ -20,8 +21,8 @@ struct Value { std::wstring name; DWORD type; std::vector<BYTE> bytes; bool acti
 struct Key { std::wstring path; std::vector<Value> values; };
 struct State { std::vector<Key> keys; DYNAMIC_TIME_ZONE_INFORMATION zone; };
 inline const State* state;
-inline thread_local bool reading;
-struct Guard { Guard() { reading = true; } ~Guard() { reading = false; } };
+inline HookThreadFlag reading;
+struct Guard { bool entered = reading.set(true); ~Guard() { if (entered) reading.set(false); } };
 
 inline std::wstring path(HANDLE handle) {
     struct { ULONG length; WCHAR name[2048]; } info = {};
@@ -83,8 +84,9 @@ inline NTSTATUS pack(const Value& value, const std::wstring& name, int kind, voi
 inline bool replaceable(NTSTATUS status, int kind) { return (status >= 0 || status == small || status == overflow) && kind >= 0 && kind <= 4; }
 inline NTSTATUS NTAPI query(HANDLE handle, PUNICODE_STRING name, int kind, PVOID output, ULONG size, PULONG needed) {
     NTSTATUS result = realQuery(handle, name, kind, output, size, needed);
-    if (reading || !replaceable(result, kind) || !name || !needed) return result;
+    if (reading.active() || !replaceable(result, kind) || !name || !needed) return result;
     Guard guard;
+    if (!guard.entered) return result;
     try {
         auto key = findKey(handle); if (!key) return result;
         std::wstring label(name->Buffer, name->Length / sizeof(WCHAR));
@@ -94,8 +96,9 @@ inline NTSTATUS NTAPI query(HANDLE handle, PUNICODE_STRING name, int kind, PVOID
 }
 inline NTSTATUS NTAPI enumerate(HANDLE handle, ULONG index, int kind, PVOID output, ULONG size, PULONG needed) {
     NTSTATUS result = realEnumerate(handle, index, kind, output, size, needed);
-    if (reading || !replaceable(result, kind) || !needed) return result;
+    if (reading.active() || !replaceable(result, kind) || !needed) return result;
     Guard guard;
+    if (!guard.entered) return result;
     try {
         auto key = findKey(handle); if (!key) return result;
         struct { ULONG title, type, length; WCHAR name[256]; } basic = {};

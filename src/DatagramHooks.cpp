@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <unordered_map>
 #include "detours.h"
+#include "HookThreadFlag.h"
 #include "ConnectBroker.h"
 
 static decltype(&sendto) originalSendTo = sendto;
@@ -24,7 +25,7 @@ static LPFN_WSASENDMSG originalSendMsg;
 struct Pending { SOCKET socket; sockaddr* address; int* length; LPWSAOVERLAPPED_COMPLETION_ROUTINE callback; };
 static SRWLOCK pendingLock = SRWLOCK_INIT;
 static auto& pending = *new std::unordered_map<OVERLAPPED*, Pending>;
-static thread_local bool polling;
+static HookThreadFlag polling;
 void ForgetDatagramSocket(SOCKET socket) {
     AcquireSRWLockExclusive(&pendingLock);
     for (auto it = pending.begin(); it != pending.end();) {
@@ -39,7 +40,7 @@ static void erase(OVERLAPPED* ov) {
     AcquireSRWLockExclusive(&pendingLock); pending.erase(ov); ReleaseSRWLockExclusive(&pendingLock);
 }
 static LPWSAOVERLAPPED_COMPLETION_ROUTINE finish(OVERLAPPED* ov, bool ok, bool inCallback = false) {
-    if (!ov || polling) return nullptr;
+    if (!ov || polling.active()) return nullptr;
     LPWSAOVERLAPPED_COMPLETION_ROUTINE callback = nullptr;
     AcquireSRWLockExclusive(&pendingLock); auto it = pending.find(ov);
     if (it != pending.end()) {
@@ -56,8 +57,8 @@ static void CALLBACK completed(DWORD error, DWORD bytes, LPWSAOVERLAPPED ov, DWO
 // Event-based users may read the address immediately after a wait, without a
 // separate GetOverlappedResult. Restore completed buffers before returning to them.
 static void finishReady() {
-    if (polling) return;
-    polling = true;
+    if (polling.active() || !polling.set(true)) return;
+
     DWORD saved = GetLastError();
     AcquireSRWLockExclusive(&pendingLock);
     for (auto it = pending.begin(); it != pending.end();) {
@@ -69,7 +70,7 @@ static void finishReady() {
         if (ok) RestoreDatagramPeer(value.socket, value.address, value.length);
         it = pending.erase(it);
     }
-    ReleaseSRWLockExclusive(&pendingLock); SetLastError(saved); polling = false;
+    ReleaseSRWLockExclusive(&pendingLock); SetLastError(saved); polling.set(false);
 }
 static int WSAAPI hookedSendTo(SOCKET s, const char* data, int length, int flags, const sockaddr* address, int size) {
     sockaddr_storage target; int route = PrepareDatagram(s, address, size, target);
@@ -158,6 +159,7 @@ static DWORD WINAPI waitOneEx(HANDLE handle, DWORD ms, BOOL alert) { DWORD rc = 
 static DWORD WINAPI waitMany(DWORD count, const HANDLE* handles, BOOL all, DWORD ms) { DWORD rc = originalWaitMany(count, handles, all, ms); finishReady(); return rc; }
 static DWORD WINAPI waitManyEx(DWORD count, const HANDLE* handles, BOOL all, DWORD ms, BOOL alert) { DWORD rc = originalWaitManyEx(count, handles, all, ms, alert); finishReady(); return rc; }
 bool AttachDatagramHooks() {
+    if (!polling.initialize()) return false;
     return DetourAttach(&(PVOID&)originalSendTo, hookedSendTo) == NO_ERROR &&
         DetourAttach(&(PVOID&)originalWSASendTo, hookedWSASendTo) == NO_ERROR &&
         DetourAttach(&(PVOID&)originalRecvFrom, hookedRecvFrom) == NO_ERROR &&
