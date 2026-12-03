@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "detours.h"
@@ -10,6 +12,36 @@
 #include "ChildEnvironment.h"
 #include "LinkHooks.h"
 #include "RegionRegistry.h"
+
+static PVOID exceptionObserver;
+static HANDLE diagnosticPipe;
+static volatile LONG observedFaults;
+
+static LONG CALLBACK observeAccessViolation(EXCEPTION_POINTERS* info) {
+    const auto& fault = *info->ExceptionRecord;
+    if (fault.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || fault.NumberParameters < 2 ||
+        InterlockedIncrement(&observedFaults) > 16) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD previousError = GetLastError();
+    MEMORY_BASIC_INFORMATION memory{};
+    char module[MAX_PATH]{};
+    bool mapped = VirtualQuery(fault.ExceptionAddress, &memory, sizeof(memory)) && memory.Type == MEM_IMAGE;
+    if (mapped) GetModuleFileNameA(static_cast<HMODULE>(memory.AllocationBase), module, sizeof(module) - 1);
+    const char* leaf = strrchr(module, '\\');
+    const auto access = fault.ExceptionInformation[0];
+    char message[640];
+    int length = snprintf(message, sizeof(message),
+        "[fault] first-chance AV pid=%lu tid=%lu pc=%p module=%s rva=0x%llX access=%s address=%p\n",
+        GetCurrentProcessId(), GetCurrentThreadId(), fault.ExceptionAddress,
+        leaf ? leaf + 1 : (*module ? module : "unknown"),
+        mapped ? static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(fault.ExceptionAddress) -
+            reinterpret_cast<ULONG_PTR>(memory.AllocationBase)) : 0ULL,
+        access == 0 ? "read" : access == 1 ? "write" : access == 8 ? "execute" : "unknown",
+        reinterpret_cast<void*>(fault.ExceptionInformation[1]));
+    DWORD written;
+    if (length > 0 && length < sizeof(message)) WriteFile(diagnosticPipe, message, length, &written, nullptr);
+    SetLastError(previousError);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 static const ChildEnvironment::Values* childEnvironment;
 
@@ -157,6 +189,7 @@ extern "C" __declspec(dllexport) void RegionHookMarker() {}
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (DetourIsHelperProcess()) return TRUE;
+    if (reason == DLL_PROCESS_DETACH && exceptionObserver) RemoveVectoredExceptionHandler(exceptionObserver);
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     // Keep the launch snapshot alive through other DLLs' shutdown callbacks.
 #ifdef REGION_VERIFY_SOCKET_GUARD
@@ -212,5 +245,14 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     HOOK(realCreateW, createW); HOOK(realCreateA, createA);
 #undef HOOK
     if (status != NO_ERROR) { DetourTransactionAbort(); return FALSE; }
-    return DetourTransactionCommit() == NO_ERROR;
+    if (DetourTransactionCommit() != NO_ERROR) return FALSE;
+    WCHAR executable[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, executable, _countof(executable));
+    const WCHAR* leaf = n && n < _countof(executable) ? wcsrchr(executable, L'\\') : nullptr;
+    if (leaf && !_wcsicmp(leaf + 1, L"ChatGPT.exe")) {
+        diagnosticPipe = GetStdHandle(STD_ERROR_HANDLE);
+        if (GetFileType(diagnosticPipe) == FILE_TYPE_PIPE)
+            exceptionObserver = AddVectoredExceptionHandler(0, observeAccessViolation);
+    }
+    return TRUE;
 }
