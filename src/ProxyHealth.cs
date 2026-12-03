@@ -18,6 +18,19 @@ static class ProxyHealth
             UseProxy = port.HasValue, Proxy = port.HasValue ? new WebProxy($"socks5://127.0.0.1:{port}") : null,
             AllowAutoRedirect = false, ConnectTimeout = timeout ?? TimeSpan.FromSeconds(15), UseCookies = false
         };
+        // Use the session resolver. Its synchronous Windows lookup also works on
+        // systems where the intercepted asynchronous lookup crashes the probe.
+        if (!port.HasValue) handler.ConnectCallback = async (context, token) => {
+            var host = context.DnsEndPoint.Host;
+            log($"开始环境内 DNS 解析：{host}");
+            var addresses = await Task.Run(() => Dns.GetHostAddresses(host), token).WaitAsync(token).ConfigureAwait(false);
+            log($"环境内 DNS 解析完成：{host}，地址数 {addresses.Length}");
+            var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+            try {
+                await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, token).ConfigureAwait(false);
+                return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+            } catch { socket.Dispose(); throw; }
+        };
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         return await Task.WhenAll((sites ?? Sites).Select(async site => {
             var timer = Stopwatch.StartNew(); int? status = null;
@@ -28,6 +41,7 @@ static class ProxyHealth
                 using var request = new HttpRequestMessage(HttpMethod.Get, site.Url);
                 request.Headers.CacheControl = new() { NoCache = true, NoStore = true };
                 request.Headers.UserAgent.ParseAdd("RegionLauncher-Connectivity/1.0");
+                log($"{site.Name}：发起 HTTPS 请求，目标 {request.RequestUri!.Host}。");
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
                 status = (int)response.StatusCode;
                 log($"{site.Name}：已收到响应头，HTTP {status}，{timer.ElapsedMilliseconds} ms");

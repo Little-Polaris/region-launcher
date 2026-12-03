@@ -40,6 +40,7 @@ static class EnvironmentCheck
         try {
             await process.WaitForExitAsync(timeout.Token);
             await reads.WaitAsync(TimeSpan.FromSeconds(5));
+            log($"[环境检测 {id}] 会话退出码 0x{process.ExitCode:X8}，结果文件字节数 {(new FileInfo(report) is { Exists: true } file ? file.Length : -1)}。");
             if (!File.Exists(report) || new FileInfo(report).Length > 65536) throw new IOException("环境检测未生成有效结果，请查看网络服务与检测程序日志。");
             var results = JsonSerializer.Deserialize<ProbeResult[]>(await File.ReadAllTextAsync(report)) ?? throw new IOException("环境检测结果为空。");
             if (process.ExitCode != 0) { ProxyHealth.RequireInternet(results); throw new IOException($"环境检测进程退出异常：{process.ExitCode}。"); }

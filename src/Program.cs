@@ -10,6 +10,7 @@ static class Program
         if (ListenerRecovery.TryRun(args)) return;
         if (args.Length == 2 && args[0] == "--network-probe") {
             try {
+                Console.WriteLine($"预检进程已进入 Main，PID={Environment.ProcessId}，运行时={Environment.Version}。");
                 var results = ProxyHealth.ProbeAsync(null, Console.WriteLine).GetAwaiter().GetResult();
                 File.WriteAllText(args[1], JsonSerializer.Serialize(results));
                 Environment.ExitCode = results.Any(r => r.Ok) ? 0 : 1;
