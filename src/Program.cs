@@ -627,6 +627,7 @@ sealed class Launcher : Form
             psi.ArgumentList.Add(join ? "--join" : "--run"); psi.ArgumentList.Add(config);
             var candidate = new Process { StartInfo = psi };
             try { candidate.Start(); } catch { candidate.Dispose(); throw; }
+            Append($"[会话 {id}] RegionSession.exe PID={candidate.Id}，目标={Path.GetFileName(app)}。");
             string job = currentJob!;
             void OnStarted(int pid)
             {
@@ -635,12 +636,12 @@ sealed class Launcher : Form
             }
             if (join)
             {
-                using (candidate) { await MonitorLaunch(candidate, OnStarted); Append($"加入程序已结束，退出码 {candidate.ExitCode}。"); }
+                using (candidate) { await MonitorLaunch(candidate, OnStarted); Append($"加入程序已结束，RegionSession 返回 0x{candidate.ExitCode:X8}。"); }
                 return;
             }
             session = candidate;
             Append("正在准备本次进程组；目标程序将在网络引擎就绪后运行。");
-            await MonitorLaunch(session, OnStarted); diagnostics?.CaptureNetworkLog("会话 " + id); Append($"本次运行已结束，退出码 {session.ExitCode}。日志：{folder}"); session.Dispose(); session = null;
+            await MonitorLaunch(session, OnStarted); diagnostics?.CaptureNetworkLog("会话 " + id); Append($"本次运行已结束，RegionSession 返回 0x{session.ExitCode:X8}。日志：{folder}"); session.Dispose(); session = null;
         }
         catch (Exception ex) {
             Append("未启动或运行失败：" + ex.Message);
@@ -660,7 +661,7 @@ sealed class Launcher : Form
         if (started.Task.IsCompletedSuccessfully) onStarted?.Invoke(started.Task.Result);
         await process.WaitForExitAsync(); await logs;
         // Session exit codes also include the application's own exit code; only missing startup is a launch failure.
-        if (!started.Task.IsCompletedSuccessfully) throw new IOException($"运行环境未能启动目标程序，退出码 {process.ExitCode}。具体原因见日志。");
+        if (!started.Task.IsCompletedSuccessfully) throw new IOException($"运行环境未能启动目标程序，RegionSession 返回 0x{process.ExitCode:X8}。具体原因见日志。");
     }
     void NotifyLaunchFailure(string applicationName) {
         if (exiting || shutdown.IsCancellationRequested || IsDisposed) return;

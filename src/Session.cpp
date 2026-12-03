@@ -222,11 +222,16 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
         }
         si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = stdCopies[0]; si.hStdOutput = stdCopies[1]; si.hStdError = stdCopies[2];
     }
+    wprintf(L"[launch] session PID=%lu creating suspended target\n", GetCurrentProcessId()); fflush(stdout);
     BOOL created = CreateSuspendedJobProcess(sessionJob, app.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole);
     DWORD createError = GetLastError();
     for (HANDLE handle : stdCopies) if (handle) CloseHandle(handle);
     SetLastError(createError);
     if (!created) { requestStop(); return error(L"Could not create application inside process group; it was not started"); }
+    auto traceTarget = [&](const wchar_t* stage) {
+        wprintf(L"[launch] target PID=%lu %ls\n", pi.dwProcessId, stage); fflush(stdout);
+    };
+    traceTarget(L"created suspended");
     auto abortApplication = [&](const WCHAR* reason) {
         DWORD failure = GetLastError(); TerminateProcess(pi.hProcess, failure); WaitForSingleObject(pi.hProcess, 5000);
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess); requestStop(); SetLastError(failure);
@@ -241,9 +246,11 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     if (!localeOnly && !RegisterSocketGuard(pi.dwProcessId))
         return abortApplication(L"Cannot register socket protection");
 #endif
+    traceTarget(inject ? L"group verified; loading RegionHook.dll" : L"group verified");
     if (inject && !InjectUnicodeDll(pi.hProcess, directory() + L"\\RegionHook.dll")) {
         return abortApplication(L"Could not load the Unicode runtime module; application main thread was not resumed");
     }
+    traceTarget(L"resuming main thread");
     if (ResumeThread(pi.hThread) == DWORD(-1)) return abortApplication(L"Could not resume application");
     CloseHandle(pi.hThread);
     wprintf(L"STARTED PID=%lu\n", pi.dwProcessId); fflush(stdout);
@@ -257,7 +264,13 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
         if (!QueryInformationJobObject(sessionJob, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr) || !accounting.ActiveProcesses) break;
         if (WaitForSingleObject(stop, 100) == WAIT_OBJECT_0) { TerminateJobObject(sessionJob, 0); break; }
     }
-    GetExitCodeProcess(pi.hProcess, &rootExit); requestStop();
+    if (GetExitCodeProcess(pi.hProcess, &rootExit)) {
+        wprintf(L"[launch] target PID=%lu status=0x%08lX\n", pi.dwProcessId, rootExit);
+    } else {
+        wprintf(L"[launch] target PID=%lu exit query failed: %lu\n", pi.dwProcessId, GetLastError());
+    }
+    fflush(stdout);
+    requestStop();
     if (engine) { WaitForSingleObject(engine, 10000); CloseHandle(engine); }
     StopConnectBroker();
     if (!joining) cleanupLinkProfiles(name);
