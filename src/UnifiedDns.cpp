@@ -33,11 +33,13 @@ static void removeIPv6(PDNS_QUERY_RESULT result) {
 }
 static ULONG64 privateQueryOptions(ULONG64 options) {
     // Keep documented DNS semantics, not the system resolver's private routing flags.
-    constexpr ULONG64 preserve = DNS_QUERY_ACCEPT_TRUNCATED_RESPONSE | DNS_QUERY_USE_TCP_ONLY |
+    constexpr ULONG64 preserve = DNS_QUERY_ACCEPT_TRUNCATED_RESPONSE |
         DNS_QUERY_NO_RECURSION | DNS_QUERY_DONT_RESET_TTL_VALUES | DNS_QUERY_DISABLE_IDN_ENCODING |
         DNS_QUERY_DNSSEC_OK | DNS_QUERY_DNSSEC_CHECKING_DISABLED | DNS_QUERY_DNSSEC_REQUIRED |
         DNS_QUERY_PARSE_ALL_RECORDS | DNS_QUERY_DUAL_ADDR | DNS_QUERY_ADDRCONFIG;
-    return (options & preserve) | DNS_QUERY_BYPASS_CACHE | DNS_QUERY_WIRE_ONLY |
+    // Some network accelerators intercept even loopback UDP replies from port 53.
+    // Use TCP to the same private listener, keeping the caller's raw packet format.
+    return (options & preserve) | DNS_QUERY_USE_TCP_ONLY | DNS_QUERY_BYPASS_CACHE | DNS_QUERY_WIRE_ONLY |
         DNS_QUERY_NO_NETBT | DNS_QUERY_NO_MULTICAST | DNS_QUERY_TREAT_AS_FQDN;
 }
 static decltype(&DnsQueryRaw) originalRaw = DnsQueryRaw;

@@ -17,6 +17,7 @@ PROBE = os.environ.get('REGION_DNS_PROBE', 'DnsProbe.exe')
 OUT = ROOT / 'build/test-results/unified-dns'
 OUT.mkdir(parents=True, exist_ok=True)
 seen = []
+private_udp = []
 refuse = False
 full_network = '--network' in sys.argv
 inside_address = os.environ.get('REGION_TEST_DNS_ADDRESS', '127.0.0.153')
@@ -46,6 +47,11 @@ class Resolver:
 class DNS(Resolver, socketserver.BaseRequestHandler):
     def handle(self):
         packet, sock = self.request
+        if self.server.server_address[0] == inside_address and not full_network:
+            # Simulate an accelerator dropping UDP/53 replies. The network
+            # suite also exercises explicit raw UDP sockets, which stay UDP.
+            private_udp.append(self.client_address)
+            return
         sock.sendto(self.response(packet), self.client_address)
 
 def exact(sock, n):
@@ -105,6 +111,8 @@ AutoDst=1
     inside = subprocess.Popen([str(BIN/'RegionSession.exe'), '--run' if full_network else '--locale-test', str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     stack.callback(lambda: inside.poll() is None and inside.kill())
     first = inside.stdout.readline()
+    while first.startswith('[launch] '):
+        first = inside.stdout.readline()
     assert first.startswith('STARTED PID='), (first, inside.communicate(timeout=10))
     during = outside('outside-during')
     output, errors = inside.communicate(timeout=45)
@@ -112,6 +120,7 @@ AutoDst=1
     (OUT/'inside.txt').write_text(output+errors, encoding='utf8')
     (OUT/'requests.json').write_text(json.dumps(seen, indent=2), encoding='utf8')
     assert inside.returncode == 0, (output, errors, inside.returncode)
+    assert not private_udp, f'Windows DNS used UDP before TCP: {private_udp}'
     assert output.count('servers=0') == 2, output
     assert output.count('ip=203.0.113.77') == (24 if full_network else 20), output
     assert 'ip=2001:db8::77' not in output, output
@@ -164,6 +173,7 @@ AutoDst=1
         denied = subprocess.run([str(BIN/'RegionSession.exe'),'--locale-test',str(cfg)],capture_output=True,text=True,timeout=90)
         (OUT/'dns-refused.txt').write_text(denied.stdout+denied.stderr,encoding='utf8')
         assert denied.returncode == 0 and ' ip=' not in denied.stdout, denied.stdout
+        assert not private_udp, 'Private TCP refusal must not trigger UDP fallback'
         print('PASS: private resolver refusal does not fall back to the host DNS/cache')
 (OUT/'requests.json').write_text(json.dumps(seen, indent=2), encoding='utf8')
 print('PASS: 10 Windows DNS paths + async; inside AAAA/ICMPv6 disabled, outside unchanged' + ('; inside IPv6 TCP/UDP blocked; raw IPv4 DNS redirected only inside' if full_network else ''))
