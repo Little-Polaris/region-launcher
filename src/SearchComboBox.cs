@@ -6,6 +6,7 @@ sealed class SearchComboBox : ComboBox
     object? value;
     bool updating, composing, clearingSelection;
     int filterRevision;
+    string? pendingQuery;
     int wheelRemainder, targetTop;
     readonly System.Windows.Forms.Timer scroll = new() { Interval = 16 };
     readonly ChildWindow list;
@@ -23,6 +24,7 @@ sealed class SearchComboBox : ComboBox
     }
     public void ResetFilter() {
         ++filterRevision;
+        pendingQuery = null;
         scroll.Stop(); wheelRemainder = 0;
         updating = true;
         try {
@@ -55,8 +57,7 @@ sealed class SearchComboBox : ComboBox
     }
     void QueueFilter() {
         int revision = ++filterRevision;
-        // CBN_EDITUPDATE occurs before the native edit has finished changing its text.
-        BeginInvoke(() => { if (!IsDisposed && Focused && !composing && revision == filterRevision) Filter(); });
+        BeginInvoke(() => { if (!IsDisposed && ContainsFocus && !composing && revision == filterRevision) Filter(); });
     }
     static string SearchText(object item) => item is TimeZoneInfo zone ? zone.DisplayName + " " + zone.Id : item.ToString() ?? "";
     void Filter() {
@@ -66,9 +67,14 @@ sealed class SearchComboBox : ComboBox
         var matches = options.Where(o => terms.All(t => SearchText(o).Contains(t, StringComparison.CurrentCultureIgnoreCase))).ToArray();
         scroll.Stop(); wheelRemainder = 0; updating = true;
         try {
-            BeginUpdate(); Items.Clear(); Items.AddRange(matches); SelectedIndex = -1;
-            Text = query; EndUpdate();
-            if (Focused && matches.Length > 0) DroppedDown = true;
+            pendingQuery = query;
+            // Windows sizes the popup when it opens, even if the item count changes later.
+            if (DroppedDown && Math.Min(Items.Count, MaxDropDownItems) != Math.Min(matches.Length, MaxDropDownItems))
+                DroppedDown = false;
+            BeginUpdate();
+            try { Items.Clear(); Items.AddRange(matches); SelectedIndex = -1; Text = query; }
+            finally { EndUpdate(); }
+            if (ContainsFocus && matches.Length > 0 && !DroppedDown) DroppedDown = true;
             // Opening a native dropdown can replace a matching prefix with a whole item.
             SelectedIndex = -1; Text = query;
             SelectionStart = Math.Min(caret, Text.Length); SelectionLength = Math.Min(length, Text.Length - SelectionStart);
@@ -77,10 +83,22 @@ sealed class SearchComboBox : ComboBox
     protected override void OnDropDown(EventArgs e) {
         DropDownHeight = ItemHeight * MaxDropDownItems + 2;
         base.OnDropDown(e); AttachChildren();
+        if (!updating && pendingQuery != null) QueueRestoreQuery();
     }
     protected override void OnDropDownClosed(EventArgs e) {
         scroll.Stop(); base.OnDropDownClosed(e);
-        if (!updating && IsHandleCreated) QueueResetFilter();
+        if (updating || !IsHandleCreated) return;
+        if (pendingQuery == null) QueueResetFilter();
+        else QueueRestoreQuery();
+    }
+    void QueueRestoreQuery() {
+        int revision = filterRevision;
+        BeginInvoke(() => {
+            if (IsDisposed || revision != filterRevision || pendingQuery == null || !ContainsFocus) return;
+            updating = true;
+            try { SelectedIndex = -1; Text = pendingQuery; ClearAutomaticSelection(); }
+            finally { updating = false; }
+        });
     }
     void QueueResetFilter() {
         int revision = filterRevision;
@@ -88,6 +106,7 @@ sealed class SearchComboBox : ComboBox
     }
     protected override void OnSelectionChangeCommitted(EventArgs e) {
         ++filterRevision;
+        pendingQuery = null;
         base.OnSelectionChangeCommitted(e);
         QueueResetFilter();
     }
