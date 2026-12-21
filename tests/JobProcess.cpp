@@ -1,5 +1,5 @@
 #include "../src/JobProcess.h"
-#include "../src/CodexEntry.h"
+#include "../src/CodexBridge.h"
 #include <cstdio>
 #include <string>
 #include <stdexcept>
@@ -46,6 +46,36 @@ static int run(int argc, WCHAR** argv) {
     std::wstring outsideCommand = L"\"" + std::wstring(self) + L"\"";
     require(CreateProcessW(self, outsideCommand.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
         nullptr, nullptr, &si, &outside.pi), "outside witness");
+    if (argc == 3 && (!wcscmp(argv[2], L"--chrome-first") || !wcscmp(argv[2], L"--chrome-join"))) {
+        CodexEntry entry;
+        require(entry.resolve(argv[1]) && !entry.package.empty(), "expected installed Codex");
+        auto alias = std::filesystem::path(entry.alias).parent_path() / L"codex-chrome-native-host.exe";
+        std::wstring cmd = L"\"" + alias.wstring() + L"\"";
+        Child bridge;
+        require(CreateProcessW(alias.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
+            nullptr, nullptr, &si, &bridge.pi), "create independent Chrome native host");
+        printf("Independent bridge PID=%lu\n", bridge.pi.dwProcessId);
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        require(job != nullptr, "separate job");
+        SYSTEMTIME now{};
+        GetSystemTime(&now);
+        require(!codex_bridge::disconnect(entry, now, bridge.pi.dwProcessId), "ignore old conflicts");
+        require(WaitForSingleObject(bridge.pi.hProcess, 0) == WAIT_TIMEOUT, "healthy bridge survived");
+        Child held; if (!wcscmp(argv[2], L"--chrome-join")) start(held, job, self);
+        Child packaged;
+        std::wstring target = L"\"" + std::wstring(argv[1]) + L"\"";
+        require(codex_bridge::launch(job, entry, target, nullptr, si, &packaged.pi, false,
+            bridge.pi.dwProcessId), "recover from Chrome container conflict");
+        require(WaitForSingleObject(bridge.pi.hProcess, 0) == WAIT_OBJECT_0, "bridge disconnected");
+        require(entry.verify(packaged.pi.hProcess, argv[1]), "MSIX identity after retry");
+        BOOL member = FALSE;
+        require(IsProcessInJob(packaged.pi.hProcess, job, &member) && member, "retry enrolled");
+        Child probe; start(probe, job, self);
+        require(WaitForSingleObject(outside.pi.hProcess, 0) == WAIT_TIMEOUT, "outside survived");
+        puts("PASS: Chrome-first recovery, package identity, enrollment, subsequent join");
+        CloseHandle(job);
+        return 0;
+    }
     for (int occupied = 0; occupied < 2; ++occupied) {
         HANDLE job = CreateJobObjectW(nullptr, nullptr); require(job != nullptr, "job");
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};

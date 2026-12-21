@@ -11,7 +11,7 @@
 #include "UnicodeInjection.h"
 #include "ConnectBroker.h"
 #include "JobProcess.h"
-#include "CodexEntry.h"
+#include "CodexBridge.h"
 #ifdef REGION_VERIFY_SOCKET_GUARD
 #include "SessionObjectSecurity.h"
 #endif
@@ -229,7 +229,7 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     if (!entry.package.empty()) { wprintf(L"[launch] using Codex package execution alias\n"); fflush(stdout); }
     BOOL created = resolved && (entry.package.empty()
         ? CreateSuspendedJobProcess(sessionJob, app.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole)
-        : CreatePackagedJobProcess(sessionJob, entry.alias.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole));
+        : codex_bridge::launch(sessionJob, entry, command, cwd.c_str(), si, &pi, newConsole));
     DWORD createError = GetLastError();
     for (HANDLE handle : stdCopies) if (handle) CloseHandle(handle);
     SetLastError(createError);
