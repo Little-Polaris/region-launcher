@@ -62,7 +62,7 @@ try {
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/DatagramProbe.cpp'),'/link','ws2_32.lib',"/OUT:$build/DatagramProbe.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',"/I$detours","/I$root/src",(Join-Path $root 'tests/ConnectHarness.cpp'),(Join-Path $root 'src/ConnectBroker.cpp'),'/link','detours.lib','ws2_32.lib','iphlpapi.lib','advapi32.lib',"/OUT:$build/ConnectHarness.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/ChildEnvironment.cpp'),'/link',"/OUT:$build/ChildEnvironmentTest.exe")
-    RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/JobProcess.cpp'),'/link',"/OUT:$build/JobProcessTest.exe")
+    RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/JobProcess.cpp'),'/link','shell32.lib',"/OUT:$build/JobProcessTest.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/LinkProbe.cpp'),'/link','shell32.lib','user32.lib',"/OUT:$build/LinkProbe.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'src/InjectHelper.cpp'),'/link','/DYNAMICBASE','/NXCOMPAT',"/OUT:$bin/RegionInject64.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/HttpProbe.cpp'),'/link','winhttp.lib',"/OUT:$build/HttpProbe64.exe")

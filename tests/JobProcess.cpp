@@ -1,4 +1,5 @@
 #include "../src/JobProcess.h"
+#include "../src/CodexEntry.h"
 #include <cstdio>
 #include <string>
 #include <stdexcept>
@@ -14,7 +15,14 @@ struct Child {
 static void start(Child& child, HANDLE job, const WCHAR* app, const std::wstring& args = L"") {
     std::wstring command = L"\"" + std::wstring(app) + L"\" " + args;
     STARTUPINFOW si = {sizeof(si)};
-    require(CreateSuspendedJobProcess(job, app, command.data(), nullptr, si, &child.pi), "create in job");
+    CodexEntry entry;
+    require(entry.resolve(app), "resolve package");
+    require(CreateSuspendedJobProcess(job, entry.package.empty() ? app : entry.alias.c_str(), command.data(), nullptr, si, &child.pi), "create in job");
+    require(entry.verify(child.pi.hProcess, app), "package identity");
+    if (!entry.package.empty()) {
+        require(!entry.verify(child.pi.hProcess, L"wrong.exe"), "reject unexpected image");
+        puts("PASS: Codex package, app ID and image verified before resume");
+    }
     BOOL member = FALSE;
     require(IsProcessInJob(child.pi.hProcess, job, &member) && member, "enrolled before resume");
     require(WaitForSingleObject(child.pi.hProcess, 50) == WAIT_TIMEOUT, "suspended child remains alive");
@@ -25,6 +33,10 @@ static int run(int argc, WCHAR** argv) {
         if (!event) return 2;
         SetEvent(event); CloseHandle(event); Sleep(60000); return 0;
     }
+    CodexEntry packagedEntry, ordinary;
+    require(packagedEntry.resolve(L"C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1215.5372.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe")
+        && !packagedEntry.alias.empty(), "recognize Codex desktop entry");
+    require(ordinary.resolve(L"C:\\Tools\\app\\ChatGPT.exe") && ordinary.alias.empty(), "leave unrelated images unchanged");
     WCHAR self[32768]; require(GetModuleFileNameW(nullptr, self, _countof(self)), "self path");
     // An unrelated process must survive both explicit job termination and closing its last handle.
     Child outside; STARTUPINFOW si = {sizeof(si)};

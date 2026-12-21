@@ -11,6 +11,7 @@
 #include "UnicodeInjection.h"
 #include "ConnectBroker.h"
 #include "JobProcess.h"
+#include "CodexEntry.h"
 #ifdef REGION_VERIFY_SOCKET_GUARD
 #include "SessionObjectSecurity.h"
 #endif
@@ -223,11 +224,18 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
         si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = stdCopies[0]; si.hStdOutput = stdCopies[1]; si.hStdError = stdCopies[2];
     }
     wprintf(L"[launch] session PID=%lu creating suspended target\n", GetCurrentProcessId()); fflush(stdout);
-    BOOL created = CreateSuspendedJobProcess(sessionJob, app.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole);
+    CodexEntry entry;
+    bool resolved = entry.resolve(app);
+    if (!entry.package.empty()) { wprintf(L"[launch] using Codex package execution alias\n"); fflush(stdout); }
+    BOOL created = resolved && CreateSuspendedJobProcess(sessionJob, entry.package.empty() ? app.c_str() : entry.alias.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole);
     DWORD createError = GetLastError();
     for (HANDLE handle : stdCopies) if (handle) CloseHandle(handle);
     SetLastError(createError);
-    if (!created) { requestStop(); return error(L"Could not create application inside process group; it was not started"); }
+    if (!created) {
+        requestStop();
+        return error(!resolved || !entry.package.empty() ? L"Cannot start the Codex package alias chatgpt-desktop.exe; check App execution aliases"
+            : L"Could not create application inside process group; it was not started");
+    }
     auto traceTarget = [&](const wchar_t* stage) {
         wprintf(L"[launch] target PID=%lu %ls\n", pi.dwProcessId, stage); fflush(stdout);
     };
@@ -246,6 +254,9 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     if (!localeOnly && !RegisterSocketGuard(pi.dwProcessId))
         return abortApplication(L"Cannot register socket protection");
 #endif
+    if (!entry.verify(pi.hProcess, app))
+        return abortApplication(L"Codex package, application ID or image mismatch; application was not resumed");
+    if (!entry.package.empty()) traceTarget(L"Codex package and application identity verified");
     traceTarget(inject ? L"group verified; loading RegionHook.dll" : L"group verified");
     if (inject && !InjectUnicodeDll(pi.hProcess, directory() + L"\\RegionHook.dll")) {
         return abortApplication(L"Could not load the Unicode runtime module; application main thread was not resumed");
