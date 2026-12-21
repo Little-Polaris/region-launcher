@@ -17,7 +17,10 @@ static void start(Child& child, HANDLE job, const WCHAR* app, const std::wstring
     STARTUPINFOW si = {sizeof(si)};
     CodexEntry entry;
     require(entry.resolve(app), "resolve package");
-    require(CreateSuspendedJobProcess(job, entry.package.empty() ? app : entry.alias.c_str(), command.data(), nullptr, si, &child.pi), "create in job");
+    printf("Starting %ls in job\n", std::filesystem::path(app).filename().c_str()); fflush(stdout);
+    require(entry.package.empty()
+        ? CreateSuspendedJobProcess(job, app, command.data(), nullptr, si, &child.pi)
+        : CreatePackagedJobProcess(job, entry.alias.c_str(), command.data(), nullptr, si, &child.pi), "create in job");
     require(entry.verify(child.pi.hProcess, app), "package identity");
     if (!entry.package.empty()) {
         require(!entry.verify(child.pi.hProcess, L"wrong.exe"), "reject unexpected image");
@@ -48,7 +51,16 @@ static int run(int argc, WCHAR** argv) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         require(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), "job limits");
+        printf("Existing member: %d\n", occupied);
         Child hold; if (occupied) start(hold, job, self);
+        // A network probe and then a browser must be able to join after Codex.
+        Child packaged; if (argc == 2) {
+            start(packaged, job, argv[1]);
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info = {};
+            require(QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr)
+                && info.ActiveProcesses == 1u + occupied, "temporary host was released");
+            Child probe; start(probe, job, self);
+        }
         std::wstring name = L"Local\\RegionLauncher.Test.JobProcess." + std::to_wstring(GetCurrentProcessId()) + std::to_wstring(occupied);
         HANDLE event = CreateEventW(nullptr, TRUE, FALSE, name.c_str()); require(event != nullptr, "event");
         Child target; start(target, job, self, L"--child " + name);
@@ -56,7 +68,7 @@ static int run(int argc, WCHAR** argv) {
         require(ResumeThread(target.pi.hThread) == 1, "primary thread was suspended");
         require(WaitForSingleObject(event, 5000) == WAIT_OBJECT_0, "application runs after resume");
         // A real packaged target is optional; never resume it in this regression fixture.
-        Child packaged; if (argc == 2) start(packaged, job, argv[1]);
+
         if (!occupied) require(TerminateJobObject(job, 0), "terminate test group");
         CloseHandle(job);
         require(WaitForSingleObject(target.pi.hProcess, 5000) == WAIT_OBJECT_0, "target terminated with group");

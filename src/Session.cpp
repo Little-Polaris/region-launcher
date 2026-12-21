@@ -227,7 +227,9 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     CodexEntry entry;
     bool resolved = entry.resolve(app);
     if (!entry.package.empty()) { wprintf(L"[launch] using Codex package execution alias\n"); fflush(stdout); }
-    BOOL created = resolved && CreateSuspendedJobProcess(sessionJob, entry.package.empty() ? app.c_str() : entry.alias.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole);
+    BOOL created = resolved && (entry.package.empty()
+        ? CreateSuspendedJobProcess(sessionJob, app.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole)
+        : CreatePackagedJobProcess(sessionJob, entry.alias.c_str(), command.data(), cwd.c_str(), si, &pi, newConsole));
     DWORD createError = GetLastError();
     for (HANDLE handle : stdCopies) if (handle) CloseHandle(handle);
     SetLastError(createError);
