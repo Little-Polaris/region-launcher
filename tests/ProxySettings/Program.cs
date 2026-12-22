@@ -6,6 +6,7 @@ static class Tests
     static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (args is ["--wheel"]) { WheelTests.Run(); return; }
         string engine = Path.GetFullPath(args[0]);
         Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "proxy"));
         File.Copy(engine, Path.Combine(AppContext.BaseDirectory, "proxy", "mihomo.exe"), true);

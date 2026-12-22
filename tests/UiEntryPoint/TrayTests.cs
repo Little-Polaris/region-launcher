@@ -18,7 +18,14 @@ static class TrayTests {
         using var session = Process.Start(new ProcessStartInfo(Path.Combine(bin, "RegionSession.exe"), $"--locale-test \"{config}\"") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
         try {
-            var start = session.StandardOutput.ReadLineAsync();
+            // RegionSession writes launch diagnostics before the acknowledgement.
+            async Task<string> ReadStartAsync() {
+                while (await session.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } text) {
+                    if (!text.StartsWith("[launch] ", StringComparison.Ordinal)) return text;
+                }
+                return "";
+            }
+            var start = ReadStartAsync();
             PumpUntil(() => start.IsCompleted);
             string line = start.GetAwaiter().GetResult() ?? "";
             Check(line.StartsWith("STARTED PID="), "Missing running window launch acknowledgement");

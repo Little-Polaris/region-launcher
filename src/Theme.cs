@@ -172,6 +172,24 @@ sealed class MenuRenderer : ToolStripProfessionalRenderer
     }
 }
 
+// Apply the Windows line/page preference to the whole delta, preserving sub-row
+// input from precision wheels. No animation queue to drain after a reversal.
+struct WheelRows
+{
+    int remainder;
+    public int Move(int delta, int top, int count, int visible)
+    {
+        int lines = SystemInformation.MouseWheelScrollLines;
+        int last = Math.Max(0, count - visible);
+        if (lines == 0 || last == 0) { remainder = 0; return top; }
+        if (lines < 0) lines = visible;
+        long units = remainder - (long)delta * lines;
+        int next = (int)Math.Clamp(top + units / 120, 0, last);
+        remainder = (next == 0 && units < 0 || next == last && units > 0) ? 0 : (int)(units % 120);
+        return next;
+    }
+}
+
 // Owner-drawn list with roomy rows, rounded selection and an empty-state message; keeps ListBox semantics.
 class ModernList : ListBox
 {
@@ -203,19 +221,40 @@ class ModernList : ListBox
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); UpdateItemHeight(); }
     protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); UpdateItemHeight(); }
 
-    protected override void OnMouseMove(MouseEventArgs e)
+    WheelRows wheel;
+    public void InvalidateRow(int index)
     {
-        base.OnMouseMove(e);
-        int index = IndexFromPoint(e.Location);
-        if (index >= 0 && !GetItemRectangle(index).Contains(e.Location)) index = -1;
-        if (index != hoverIndex) { hoverIndex = index; Invalidate(); }
+        if (!IsHandleCreated || index < TopIndex || index >= Items.Count) return;
+        var bounds = GetItemRectangle(index);
+        if (bounds.IntersectsWith(ClientRectangle)) Invalidate(bounds);
     }
 
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hoverIndex = -1; Invalidate(); }
+    void Hover(Point point)
+    {
+        int index = ClientRectangle.Contains(point) ? IndexFromPoint(point) : -1;
+        if (index >= 0 && !GetItemRectangle(index).Contains(point)) index = -1;
+        if (index == hoverIndex) return;
+        InvalidateRow(hoverIndex);
+        hoverIndex = index;
+        InvalidateRow(index);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Hover(e.Location); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hover(new(-1, -1)); }
     protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x020a && !MultiColumn && Items.Count != 0) { // WM_MOUSEWHEEL
+            int top = TopIndex;
+            int next = wheel.Move((short)((long)m.WParam >> 16), top, Items.Count, Math.Max(1, ClientSize.Height / ItemHeight));
+            if (next != top) {
+                TopIndex = next;
+                Hover(PointToClient(MousePosition));
+            }
+            m.Result = 0;
+            return;
+        }
         base.WndProc(ref m);
         // WM_PAINT: ListBox never raises DrawItem for an empty list, so draw the empty state ourselves.
         if ((m.Msg == 0x000F || m.Msg == 0x0318) && Items.Count == 0 && (EmptyText != "" || EmptyHint != "")) {

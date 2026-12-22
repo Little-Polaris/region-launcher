@@ -112,14 +112,15 @@ static class SearchComboTests
         language.DroppedDown = true; Application.DoEvents();
         var window = (NativeWindow)language.GetType().GetField("list", Hidden)!.GetValue(language)!;
         SendMessage(window.Handle, 0x0197, 0, 0);
-        SendMessage(window.Handle, 0x020a, (nint)(-60 << 16), 0);
-        Invoke(language, "ScrollStep");
-        Check((int)SendMessage(window.Handle, 0x018e, 0, 0) == 0, "Half notch must accumulate");
-        SendMessage(window.Handle, 0x020a, (nint)(-60 << 16), 0);
-        Invoke(language, "ScrollStep");
-        Check((int)SendMessage(window.Handle, 0x018e, 0, 0) == 1, "First wheel frame must advance one row");
-        Invoke(language, "ScrollStep"); Invoke(language, "ScrollStep");
-        Check((int)SendMessage(window.Handle, 0x018e, 0, 0) == 3, "One notch must advance three rows");
+        int step = SystemInformation.MouseWheelScrollLines;
+        if (step is > 0 and < 40) {
+            SendMessage(window.Handle, 0x020a, (nint)(-60 << 16), 0);
+            Check((int)SendMessage(window.Handle, 0x018e, 0, 0) == step / 2, "High-resolution wheel input");
+            SendMessage(window.Handle, 0x020a, (nint)(-60 << 16), 0);
+            Check((int)SendMessage(window.Handle, 0x018e, 0, 0) == step, "One notch must advance immediately");
+            SendMessage(window.Handle, 0x020a, (nint)(120 << 16), 0);
+            Check((int)SendMessage(window.Handle, 0x018e, 0, 0) == 0, "Reverse wheel left queued movement");
+        }
         Check(Equals(language.SelectedItem, value) && File.ReadAllBytes(settingsFile).SequenceEqual(original), "Wheel changed saved selection");
         language.DroppedDown = false; Application.DoEvents(); Invoke(language, "ResetFilter");
         Console.WriteLine("PASS: inline search, caret, empty/no-match recovery, settings preservation, native wheel steps; edit/list pointer restoration on cursor and captured-move messages, outside cursor preserved");

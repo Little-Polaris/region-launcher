@@ -2,8 +2,11 @@ using System.Text.Json.Nodes;
 
 sealed class ProxySwitchDialog : Form
 {
-    internal sealed record Choice(string Name, JsonObject? Node, bool IsCurrent = false, int? DelayMs = null, bool Measured = false, bool Pending = false)
+    internal sealed record Choice(string Name, JsonObject? Node, bool IsCurrent = false)
     {
+        public int? DelayMs { get; set; }
+        public bool Measured { get; set; }
+        public bool Pending { get; set; }
         public override string ToString() => Name;
     }
 
@@ -124,19 +127,18 @@ sealed class ProxySwitchDialog : Form
             latency.Enabled = import.Enabled = sources.Enabled = false;
             latency.Loading = true;
             status.Text = "正在测量当前列表的节点…";
-            int keep = choices.SelectedIndex;
-            choices.BeginUpdate();
-            foreach (var row in rows) choices.Items[row.Index] = row.Choice with { Pending = true };
-            choices.SelectedIndex = keep;
-            choices.EndUpdate();
+            foreach (var row in rows) row.Choice.Pending = true;
+            choices.Invalidate();
             try {
                 var progress = new Progress<(int Index, int? DelayMs)>(result => {
                     if (IsDisposed || tokenSource.IsCancellationRequested) return;
                     var row = rows[result.Index];
                     measured[row.Choice.Node!.ToJsonString()] = result.DelayMs;
-                    int selected = choices.SelectedIndex;
-                    choices.Items[row.Index] = row.Choice with { Measured = true, DelayMs = result.DelayMs, Pending = false };
-                    choices.SelectedIndex = selected;
+                    // Keep the native list item and selection intact while scrolling.
+                    row.Choice.Measured = true;
+                    row.Choice.DelayMs = result.DelayMs;
+                    row.Choice.Pending = false;
+                    choices.InvalidateRow(row.Index);
                 });
                 await measure(rows.Select(row => row.Choice.Node!).ToArray(), progress, tokenSource.Token);
                 if (!IsDisposed) status.Text = "节点测速完成。";
@@ -146,10 +148,8 @@ sealed class ProxySwitchDialog : Form
                 measuring = null;
                 if (!IsDisposed) {
                     // Rows a cancelled or failed run never reached go back to their previous state.
-                    int keep2 = choices.SelectedIndex;
-                    for (int i = 0; i < choices.Items.Count; i++)
-                        if (choices.Items[i] is Choice { Pending: true } pending) choices.Items[i] = pending with { Pending = false };
-                    choices.SelectedIndex = keep2;
+                    foreach (var row in rows) row.Choice.Pending = false;
+                    choices.Invalidate();
                     latency.Loading = false;
                     latency.Enabled = import.Enabled = sources.Enabled = true;
                     apply.Enabled = choices.SelectedItem is Choice { IsCurrent: false };

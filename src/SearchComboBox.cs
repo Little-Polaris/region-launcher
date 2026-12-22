@@ -7,8 +7,7 @@ sealed class SearchComboBox : ComboBox
     bool updating, composing, clearingSelection;
     int filterRevision;
     string? pendingQuery;
-    int wheelRemainder, targetTop;
-    readonly System.Windows.Forms.Timer scroll = new() { Interval = 16 };
+    WheelRows wheel;
     readonly ChildWindow list;
     readonly ChildWindow edit;
     public object? Value => value;
@@ -17,7 +16,6 @@ sealed class SearchComboBox : ComboBox
         DropDownStyle = ComboBoxStyle.DropDown; AutoCompleteMode = AutoCompleteMode.None;
         MaxDropDownItems = 10; IntegralHeight = false;
         list = new(this, false); edit = new(this, true);
-        scroll.Tick += (_, _) => ScrollStep();
     }
     public void SetOptions(IEnumerable<object> items) {
         options = items.ToArray(); ResetFilter();
@@ -25,7 +23,7 @@ sealed class SearchComboBox : ComboBox
     public void ResetFilter() {
         ++filterRevision;
         pendingQuery = null;
-        scroll.Stop(); wheelRemainder = 0;
+        wheel = default;
         updating = true;
         try {
             BeginUpdate(); Items.Clear(); Items.AddRange(options); SelectedItem = value;
@@ -65,7 +63,7 @@ sealed class SearchComboBox : ComboBox
         string query = Text; int caret = SelectionStart, length = SelectionLength;
         var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var matches = options.Where(o => terms.All(t => SearchText(o).Contains(t, StringComparison.CurrentCultureIgnoreCase))).ToArray();
-        scroll.Stop(); wheelRemainder = 0; updating = true;
+        wheel = default; updating = true;
         try {
             pendingQuery = query;
             // Windows sizes the popup when it opens, even if the item count changes later.
@@ -86,7 +84,7 @@ sealed class SearchComboBox : ComboBox
         if (!updating && pendingQuery != null) QueueRestoreQuery();
     }
     protected override void OnDropDownClosed(EventArgs e) {
-        scroll.Stop(); base.OnDropDownClosed(e);
+        wheel = default; base.OnDropDownClosed(e);
         if (updating || !IsHandleCreated) return;
         if (pendingQuery == null) QueueResetFilter();
         else QueueRestoreQuery();
@@ -127,19 +125,11 @@ sealed class SearchComboBox : ComboBox
     // Wheel browsing never selects a value or writes the application's settings.
     void Wheel(int delta) {
         if (!DroppedDown || list.Handle == 0) return;
-        wheelRemainder += delta;
-        int rows = wheelRemainder / 120 * 3; wheelRemainder %= 120;
-        if (rows == 0) return;
-        if (!scroll.Enabled) targetTop = (int)SendMessage(list.Handle, 0x018e, 0, 0); // LB_GETTOPINDEX
-        targetTop = Math.Clamp(targetTop - rows, 0, Math.Max(0, Items.Count - MaxDropDownItems));
-        scroll.Start();
-    }
-    void ScrollStep() {
-        if (!DroppedDown || list.Handle == 0) { scroll.Stop(); return; }
-        int top = (int)SendMessage(list.Handle, 0x018e, 0, 0);
-        if (top == targetTop) { scroll.Stop(); return; }
-        SendMessage(list.Handle, 0x0197, top + Math.Sign(targetTop - top), 0); // LB_SETTOPINDEX
-        if ((int)SendMessage(list.Handle, 0x018e, 0, 0) == top) scroll.Stop();
+        int top = (int)SendMessage(list.Handle, 0x018e, 0, 0); // LB_GETTOPINDEX
+        int visible = GetClientRect(list.Handle, out var rect) && rect.Bottom > 0
+            ? Math.Max(1, rect.Bottom / ItemHeight) : MaxDropDownItems;
+        int next = wheel.Move(delta, top, Items.Count, visible);
+        if (next != top) SendMessage(list.Handle, 0x0197, next, 0); // LB_SETTOPINDEX
     }
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x020a) { Wheel((short)((long)m.WParam >> 16)); m.Result = 0; return; }
@@ -148,7 +138,7 @@ sealed class SearchComboBox : ComboBox
         if (m.Msg == 0x014e) ClearAutomaticSelection();
     }
     protected override void Dispose(bool disposing) {
-        if (disposing) { scroll.Dispose(); list.ReleaseHandle(); edit.ReleaseHandle(); }
+        if (disposing) { list.ReleaseHandle(); edit.ReleaseHandle(); }
         base.Dispose(disposing);
     }
     sealed class ChildWindow(SearchComboBox owner, bool input) : NativeWindow {
