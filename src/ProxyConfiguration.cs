@@ -33,6 +33,9 @@ static class ProxyConfiguration
         if (actual.Any(entry => entry.Key.StartsWith("external-controller-", StringComparison.OrdinalIgnoreCase) ||
             entry.Key is "external-ui" or "external-ui-url" or "external-doh-server" or "proxy-providers" or "secret"))
             throw new IOException("控制接口与节点来源由启动器管理，请重新校验并保存配置。");
+        // Older fallback profiles are checked as a whole, before runtime migration.
+        if (JsonNode.DeepEquals(actual["dns"]?["proxy-server-nameserver"], new JsonArray("https://1.1.1.1/dns-query")))
+            expected["dns"]!["proxy-server-nameserver"] = actual["dns"]!["proxy-server-nameserver"]!.DeepClone();
         if (expected["proxy-groups"] != null && !JsonNode.DeepEquals(actual, expected))
             throw new IOException("自动故障切换配置不符合要求，请重新校验并保存。");
         foreach (string key in new[] { "mode", "rules", "tun", "external-controller", "bind-address", "allow-lan", "ipv6" })
@@ -61,9 +64,13 @@ static class ProxyConfiguration
 
     public static bool IsFailover(JsonObject input) => input["type"]?.GetValue<string>() == "fallback";
 
+    // Only the proxy endpoint must resolve before RegionExit is available.
+    internal static JsonArray EndpointResolvers() => new("system");
+
     internal static void PrepareRuntime(JsonObject validatedConfig)
     {
         validatedConfig["log-level"] = "info";
+        validatedConfig["dns"]!["proxy-server-nameserver"] = EndpointResolvers();
         if (validatedConfig["proxy-groups"] is JsonArray)
             validatedConfig["dns"]!["nameserver"]!.AsArray().Add("https://8.8.8.8/dns-query#RegionExit");
     }
@@ -107,7 +114,7 @@ static class ProxyConfiguration
           "tun":{"enable":false},"profile":{"store-selected":false,"store-fake-ip":false},
           "dns":{"enable":true,"listen":"127.0.0.153:53","ipv6":false,"enhanced-mode":"redir-host",
             "use-hosts":false,"use-system-hosts":false,"respect-rules":true,
-            "default-nameserver":["1.1.1.1"],"proxy-server-nameserver":["https://1.1.1.1/dns-query"],
+            "default-nameserver":["1.1.1.1"],"proxy-server-nameserver":["system"],
             "nameserver":["https://1.1.1.1/dns-query#RegionExit"]},
           "rules":["MATCH,RegionExit"]
         }

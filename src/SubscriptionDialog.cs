@@ -13,14 +13,16 @@ sealed class SubscriptionDialog : Form
     readonly Label status = HomeTheme.Hint("");
     readonly AntdUI.Button use = HomeTheme.Action("使用所选项", AntdUI.TTypeMini.Primary, "CheckOutlined");
     readonly SubscriptionLibrary library;
-    readonly bool fileImport;
+    readonly bool fileImport, live;
+    public Guid? SelectedSource { get; private set; }
     List<SubscriptionNode> all = [];
     CancellationTokenSource? download;
     bool loadingSources, cacheReadable = true;
     public JsonObject? SelectedNode { get; private set; }
 
-    public SubscriptionDialog(string privateFolder, string? fileText = null)
+    public SubscriptionDialog(string privateFolder, string? fileText = null, bool live = false, Guid? activeSource = null)
     {
+        this.live = live;
         library = new(privateFolder); fileImport = fileText != null;
         Text = fileImport ? "导入文件与选节点" : "订阅管理与选节点";
         HomeTheme.Dialog(this, Text, new(760, 680), new(680, 580)); MinimizeBox = false;
@@ -33,7 +35,7 @@ sealed class SubscriptionDialog : Form
         for (int i = 0; i < 6; i++) grid.RowStyles.Add(new(SizeType.AutoSize));
         grid.RowStyles.Add(new(SizeType.Percent, 100)); grid.RowStyles.Add(new(SizeType.AutoSize));
         grid.Controls.Add(new AntdUI.Alert { TextTitle = "选择已有订阅，或选「＋ 新增订阅」后填写链接",
-            Text = "获取成功即保存该订阅；选择节点或组后，还需要在代理配置中校验并保存。",
+            Text = live ? "选择固定节点将切换本次运行的出口，旧连接会断开，启动配置保持不变。" : "获取成功即保存该订阅；选择节点或组后，还需要在代理配置中校验并保存。",
             Icon = AntdUI.TType.Info, Radius = 8, Dock = DockStyle.Fill, Height = LogicalToDeviceUnits(66), Margin = new(3, 0, 3, 8) }, 0, 0);
         var sourceBar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
         sourceBar.ColumnStyles.Add(new(SizeType.Percent, 100));
@@ -62,7 +64,7 @@ sealed class SubscriptionDialog : Form
         catch { cacheReadable = false; }
         if (fileText != null) { SetNodes(Subscription.Parse(fileText)); return; }
 
-        ReloadSources(library.LastUsed);
+        ReloadSources(activeSource ?? library.LastUsed);
         OpenSource();
         if (!cacheReadable)
         {
@@ -170,11 +172,16 @@ sealed class SubscriptionDialog : Form
     void Choose()
     {
         if (nodes.SelectedItem is not SubscriptionNode selected) return;
+        if (live && ProxyConfiguration.IsFailover(selected.Node))
+        {
+            status.Text = "运行中请选择固定节点。要更换自动组，请退出环境后在独立代理配置中保存。";
+            return;
+        }
         try
         {
             var item = sources.SelectedValue as SavedSubscription;
             if (cacheReadable)
-                library.Save(item?.Id, name.Text, item?.Url ?? "", item?.ViaProxy ?? viaProxy.Checked, all.IndexOf(selected), all);
+                SelectedSource = library.Save(item?.Id, name.Text, item?.Url ?? "", item?.ViaProxy ?? viaProxy.Checked, all.IndexOf(selected), all).Id;
             SelectedNode = (JsonObject)selected.Node.DeepClone(); DialogResult = DialogResult.OK; Close();
         }
         catch { status.Text = "无法保存本机订阅缓存，请检查目录权限；当前代理配置未修改。"; }

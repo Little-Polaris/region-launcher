@@ -30,6 +30,11 @@ static class NodeLatency
         var config = new JsonObject {
             ["external-controller"] = "127.0.0.1:" + port, ["secret"] = secret,
             ["allow-lan"] = false, ["ipv6"] = false, ["mode"] = "rule", ["log-level"] = "silent",
+            ["dns"] = new JsonObject {
+                ["enable"] = true, ["ipv6"] = false, ["listen"] = "",
+                ["nameserver"] = ProxyConfiguration.EndpointResolvers(),
+                ["proxy-server-nameserver"] = ProxyConfiguration.EndpointResolvers()
+            },
             ["rules"] = new JsonArray(JsonValue.Create("MATCH,REJECT")), ["proxies"] = candidates
         };
         // Use a separate Mihomo process with no traffic/DNS listener; never touch the live selector.

@@ -93,6 +93,17 @@ static class SubscriptionTests
             options["interval"]!.GetValue<int>() == 180 && options["timeout"]!.GetValue<int>() == 3300 &&
             options["lazy"]!.GetValue<bool>() && options["expected-status"]!.GetValue<string>() == "204",
             "Subscription health check settings were overridden");
+        var legacy = (JsonObject)failover.DeepClone();
+        legacy["dns"]!["proxy-server-nameserver"] = new JsonArray("https://1.1.1.1/dns-query");
+        var legacyPath = Path.Combine(folder, "legacy-auto.json");
+        File.WriteAllText(legacyPath, legacy.ToJsonString());
+        ProxyConfiguration.ValidateRuntimePolicy(legacyPath);
+        ProxyConfiguration.PrepareRuntime(legacy);
+        Assert(JsonNode.DeepEquals(runtime["dns"], legacy["dns"]), "Legacy group was not migrated at runtime");
+        foreach (var config in new[] { runtime, fixedRuntime })
+            Assert(JsonNode.DeepEquals(config["dns"]!["proxy-server-nameserver"], new JsonArray("system")) &&
+                config["dns"]!["nameserver"]!.AsArray().All(v => v!.GetValue<string>().EndsWith("#RegionExit")),
+                "Endpoint resolution changed application DNS routing");
         var invalidGroup = (JsonObject)failover.DeepClone();
         invalidGroup["proxy-groups"]![0]!["proxies"]![0] = "DIRECT";
         string invalidPath = Path.Combine(folder, "failover-rejected.json");
@@ -207,18 +218,39 @@ static class SubscriptionTests
         Assert(!Field<AntdUI.Button>(picker, "apply").Enabled, "Already active node can be selected again");
         pickerSources.SelectedIndex = 1; pickerChoices.SelectedIndex = 1;
         Assert(pickerChoices.Items.Count == 3 && picker.SelectedNode?["name"]?.GetValue<string>() == "US first", "Live switch mixed subscription sources");
+        using var live = new SubscriptionDialog(folder, live: true);
+        var choose = typeof(SubscriptionDialog).GetMethod("Choose", flags)!;
+        choose.Invoke(live, null);
+        Assert(live.SelectedNode == null, "Automatic group cannot replace the live selector");
+        Field<AntdUI.Select>(live, "sources").SelectedIndex = 1;
+        Field<ListBox>(live, "nodes").SelectedIndex = 0;
+        var savedConfig = File.ReadAllText(configPath);
+        choose.Invoke(live, null);
+        Assert(live.SelectedNode?["name"]?.GetValue<string>() == "US first" && live.SelectedSource != null &&
+            File.ReadAllText(configPath) == savedConfig, "Live subscription changed startup configuration");
         int runs = 0;
         CancellationToken probeToken = default;
         var probe = new TaskCompletionSource();
-        using var opened = new ProxySwitchDialog(configPath, nodes.Nodes[1].Node, (batch, _, token) => {
+        var oldProbe = new TaskCompletionSource();
+        IProgress<(int, int?)>? stale = null;
+        using var opened = new ProxySwitchDialog(configPath, nodes.Nodes[1].Node, (batch, progress, token) => {
             runs++;
             probeToken = token;
             Assert(batch.Count > 0, "Empty automatic latency probe");
+            if (runs == 1) { stale = progress; return oldProbe.Task; }
             return probe.Task;
-        });
+        }, activeSource: live.SelectedSource);
         opened.StartPosition = FormStartPosition.Manual; opened.Location = new(-32000, -32000); opened.ShowInTaskbar = false;
         opened.Show(); Application.DoEvents();
         Assert(runs == 1, "Opening the picker must measure exactly once");
+        var switching = Field<AntdUI.Select>(opened, "sources");
+        var oldToken = probeToken;
+        Assert(switching.Enabled && switching.SelectedIndex == 1, "Subscription locked while probing");
+        switching.SelectedIndex = 2;
+        stale!.Report((0, 99)); oldProbe.SetResult(); Application.DoEvents();
+        Assert(oldToken.IsCancellationRequested && runs == 2 && !probeToken.IsCancellationRequested &&
+            Field<ListBox>(opened, "choices").Items[0] is ProxySwitchDialog.Choice { Pending: true, Measured: false },
+            "Stale probe corrupted the new subscription");
         Field<ListBox>(opened, "choices").SelectedIndex = 0;
         Assert(Field<AntdUI.Button>(opened, "apply").Enabled, "Automatic test blocked switching");
         opened.Close();

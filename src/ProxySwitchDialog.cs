@@ -34,10 +34,11 @@ sealed class ProxySwitchDialog : Form
     readonly Label status = HomeTheme.Hint("");
     readonly AntdUI.Button apply = HomeTheme.Action("立即切换", AntdUI.TTypeMini.Primary, "SwapOutlined");
     public JsonObject? SelectedNode => (choices.SelectedItem as Choice)?.Node;
+    public Guid? SelectedSource => choices.SelectedIndex > 0 ? (sources.SelectedValue as SavedSubscription)?.Id : null;
     public string SelectedName => (choices.SelectedItem as Choice)?.Name ?? "";
 
     public ProxySwitchDialog(string configPath, JsonObject? active = null,
-        Func<IReadOnlyList<JsonObject>, IProgress<(int Index, int? DelayMs)>, CancellationToken, Task>? measure = null)
+        Func<IReadOnlyList<JsonObject>, IProgress<(int Index, int? DelayMs)>, CancellationToken, Task>? measure = null, Guid? activeSource = null)
     {
         HomeTheme.Dialog(this, "切换节点", new(620, 500), new(540, 400));
         apply.Enabled = false; apply.DialogResult = DialogResult.OK;
@@ -111,12 +112,27 @@ sealed class ProxySwitchDialog : Form
                 choices.EndUpdate();
             }
         }
-        sources.SelectedIndexChanged += (_, _) => Populate();
-        var last = library.Items.FirstOrDefault(x => x.Id == library.LastUsed);
+        var last = library.Items.FirstOrDefault(x => x.Id == activeSource)
+            ?? library.Items.FirstOrDefault(x => x.Id == library.LastUsed);
         sources.SelectedIndex = last == null ? 0 : sources.Items.IndexOf(last);
         Populate();
 
-        FormClosing += (_, _) => measuring?.Cancel();
+        void CancelMeasurement()
+        {
+            var previous = measuring;
+            measuring = null;
+            previous?.Cancel();
+        }
+        async Task ReloadAsync()
+        {
+            CancelMeasurement();
+            latency.Loading = false;
+            latency.Enabled = measure != null;
+            Populate();
+            await MeasureAsync();
+        }
+        sources.SelectedIndexChanged += async (_, _) => await ReloadAsync();
+        FormClosing += (_, _) => CancelMeasurement();
         async Task MeasureAsync()
         {
             if (measure == null || measuring != null) return;
@@ -124,7 +140,7 @@ sealed class ProxySwitchDialog : Form
             if (rows.Length == 0) return;
             using var tokenSource = new CancellationTokenSource();
             measuring = tokenSource;
-            latency.Enabled = import.Enabled = sources.Enabled = false;
+            latency.Enabled = false;
             latency.Loading = true;
             status.Text = "正在测量当前列表的节点…";
             foreach (var row in rows) row.Choice.Pending = true;
@@ -141,17 +157,17 @@ sealed class ProxySwitchDialog : Form
                     choices.InvalidateRow(row.Index);
                 });
                 await measure(rows.Select(row => row.Choice.Node!).ToArray(), progress, tokenSource.Token);
-                if (!IsDisposed) status.Text = "节点测速完成。";
+                if (!IsDisposed && measuring == tokenSource) status.Text = "节点测速完成。";
             } catch (OperationCanceledException) when (tokenSource.IsCancellationRequested) { }
-            catch { if (!IsDisposed) status.Text = "无法启动测速，请重试。"; }
+            catch { if (!IsDisposed && measuring == tokenSource) status.Text = "无法启动测速，请重试。"; }
             finally {
-                measuring = null;
-                if (!IsDisposed) {
+                if (!IsDisposed && measuring == tokenSource) {
+                    measuring = null;
                     // Rows a cancelled or failed run never reached go back to their previous state.
                     foreach (var row in rows) row.Choice.Pending = false;
                     choices.Invalidate();
                     latency.Loading = false;
-                    latency.Enabled = import.Enabled = sources.Enabled = true;
+                    latency.Enabled = true;
                     apply.Enabled = choices.SelectedItem is Choice { IsCurrent: false };
                 }
             }
@@ -159,7 +175,7 @@ sealed class ProxySwitchDialog : Form
         Shown += async (_, _) => await MeasureAsync();
         latency.Click += async (_, _) => await MeasureAsync();
 
-        import.Click += (_, _) =>
+        import.Click += async (_, _) =>
         {
             using var dialog = new OpenFileDialog { Filter = "订阅或节点 (*.yaml;*.yml;*.json;*.txt)|*.yaml;*.yml;*.json;*.txt|所有文件 (*.*)|*.*" };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -167,8 +183,7 @@ sealed class ProxySwitchDialog : Form
             {
                 if (new FileInfo(dialog.FileName).Length > Subscription.MaxBytes) throw new IOException("订阅文件不能超过 4 MB。");
                 fromFile.AddRange(Subscription.Parse(File.ReadAllText(dialog.FileName)).Nodes);
-                if (sources.SelectedIndex != 0) sources.SelectedIndex = 0; else Populate();
-                status.Text = "已读取文件中的可用节点。";
+                if (sources.SelectedIndex != 0) sources.SelectedIndex = 0; else await ReloadAsync();
             }
             catch (IOException ex) { status.Text = ex.Message; }
             catch (Exception) { status.Text = "无法读取节点文件。"; }
