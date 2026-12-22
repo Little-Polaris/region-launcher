@@ -50,23 +50,29 @@ static int run(int argc, WCHAR** argv) {
         CodexEntry entry;
         require(entry.resolve(argv[1]) && !entry.package.empty(), "expected installed Codex");
         auto alias = std::filesystem::path(entry.alias).parent_path() / L"codex-chrome-native-host.exe";
-        std::wstring cmd = L"\"" + alias.wstring() + L"\"";
-        Child bridge;
-        require(CreateProcessW(alias.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
-            nullptr, nullptr, &si, &bridge.pi), "create independent Chrome native host");
-        printf("Independent bridge PID=%lu\n", bridge.pi.dwProcessId);
+        const bool occupied = !wcscmp(argv[2], L"--chrome-join");
+        Child bridges[2];
+        std::vector<DWORD> ids;
+        for (int i = 0; i < (occupied ? 2 : 1); ++i) {
+            std::wstring cmd = L"\"" + alias.wstring() + L"\"";
+            require(CreateProcessW(alias.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
+                nullptr, nullptr, &si, &bridges[i].pi), "create independent Chrome native host");
+            ids.push_back(bridges[i].pi.dwProcessId);
+        }
         HANDLE job = CreateJobObjectW(nullptr, nullptr);
         require(job != nullptr, "separate job");
         SYSTEMTIME now{};
         GetSystemTime(&now);
-        require(!codex_bridge::disconnect(entry, now, bridge.pi.dwProcessId), "ignore old conflicts");
-        require(WaitForSingleObject(bridge.pi.hProcess, 0) == WAIT_TIMEOUT, "healthy bridge survived");
-        Child held; if (!wcscmp(argv[2], L"--chrome-join")) start(held, job, self);
+        require(!codex_bridge::disconnect(entry, now, ids), "ignore old conflicts");
+        for (size_t i = 0; i < ids.size(); ++i)
+            require(WaitForSingleObject(bridges[i].pi.hProcess, 0) == WAIT_TIMEOUT, "healthy bridge survived");
+        Child held; if (occupied) start(held, job, self);
         Child packaged;
         std::wstring target = L"\"" + std::wstring(argv[1]) + L"\"";
         require(codex_bridge::launch(job, entry, target, nullptr, si, &packaged.pi, false,
-            bridge.pi.dwProcessId), "recover from Chrome container conflict");
-        require(WaitForSingleObject(bridge.pi.hProcess, 0) == WAIT_OBJECT_0, "bridge disconnected");
+            ids), "recover from Chrome container conflict");
+        for (size_t i = 0; i < ids.size(); ++i)
+            require(WaitForSingleObject(bridges[i].pi.hProcess, 0) == WAIT_OBJECT_0, "bridge disconnected");
         require(entry.verify(packaged.pi.hProcess, argv[1]), "MSIX identity after retry");
         BOOL member = FALSE;
         require(IsProcessInJob(packaged.pi.hProcess, job, &member) && member, "retry enrolled");

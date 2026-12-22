@@ -4,6 +4,8 @@
 #include <tlhelp32.h>
 #include <winevt.h>
 #include <cstdio>
+#include <algorithm>
+#include <vector>
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "wevtapi.lib")
 
@@ -46,7 +48,7 @@ inline bool sameUser(HANDLE process) {
         EqualSid(reinterpret_cast<TOKEN_USER*>(a)->User.Sid, reinterpret_cast<TOKEN_USER*>(b)->User.Sid);
 }
 
-inline bool disconnect(const CodexEntry& entry, const SYSTEMTIME& since, DWORD onlyPid) {
+inline bool disconnect(const CodexEntry& entry, const SYSTEMTIME& since, const std::vector<DWORD>& allowedPids) {
     WCHAR stamp[64];
     swprintf_s(stamp, L"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", since.wYear, since.wMonth,
         since.wDay, since.wHour, since.wMinute, since.wSecond, since.wMilliseconds);
@@ -67,15 +69,15 @@ inline bool disconnect(const CodexEntry& entry, const SYSTEMTIME& since, DWORD o
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W pe{sizeof(pe)};
-    HANDLE bridge = nullptr;
-    DWORD pid = 0;
-    bool conflict = false;
+    // Retain the verified handles through cleanup so PID reuse cannot redirect it.
+    std::vector<HANDLE> bridges;
+    bool blocked = false;
     for (BOOL more = Process32FirstW(snapshot, &pe); more; more = Process32NextW(snapshot, &pe)) {
         DWORD sid = 0;
         if (_wcsicmp(pe.szExeFile, L"ChatGPT.exe") && _wcsicmp(pe.szExeFile, L"extension-host.exe")) continue;
         if (!ProcessIdToSessionId(pe.th32ProcessID, &sid) || sid != session) continue;
-        if (!_wcsicmp(pe.szExeFile, L"ChatGPT.exe")) { conflict = true; break; }
-        if (_wcsicmp(pe.szExeFile, L"extension-host.exe") || (onlyPid && pe.th32ProcessID != onlyPid)) continue;
+        if (!_wcsicmp(pe.szExeFile, L"ChatGPT.exe")) { blocked = true; break; }
+        if (!allowedPids.empty() && std::find(allowedPids.begin(), allowedPids.end(), pe.th32ProcessID) == allowedPids.end()) continue;
         HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
             FALSE, pe.th32ProcessID);
         if (!p) continue;
@@ -88,28 +90,40 @@ inline bool disconnect(const CodexEntry& entry, const SYSTEMTIME& since, DWORD o
             CloseHandle(p);
             continue;
         }
-        if (bridge) { CloseHandle(p); conflict = true; break; }
-        bridge = p;
-        pid = pe.th32ProcessID;
+        bridges.push_back(p);
     }
+    if (GetLastError() != ERROR_NO_MORE_FILES) blocked = true;
     CloseHandle(snapshot);
-    if (!bridge) {
-        wprintf(L"[launch] no matching Codex Chrome bridge to disconnect\n");
+    if (blocked || bridges.empty()) {
+        for (HANDLE bridge : bridges) CloseHandle(bridge);
+        wprintf(L"[launch] %ls; leaving browser bridges alone\n",
+            blocked ? L"ChatGPT already running or process scan incomplete" : L"no verified matching Codex Chrome bridge");
         return false;
     }
-    bool stopped = !conflict && TerminateProcess(bridge, ERROR_CANCELLED) &&
-        WaitForSingleObject(bridge, 2000) == WAIT_OBJECT_0;
-    CloseHandle(bridge);
-    if (stopped) {
-        wprintf(L"[launch] AppModel container conflict: disconnected Codex Chrome bridge PID=%lu; retrying\n", pid);
-        fflush(stdout);
+
+    // Signal the entire set before waiting. A browser can reconnect while we
+    // wait, so never sweep again or touch a replacement bridge on a retry.
+    for (HANDLE bridge : bridges) {
+        if (WaitForSingleObject(bridge, 0) == WAIT_TIMEOUT && TerminateProcess(bridge, ERROR_CANCELLED))
+            wprintf(L"[launch] AppModel conflict: disconnecting Codex Chrome bridge PID=%lu\n", GetProcessId(bridge));
     }
+    const auto deadline = GetTickCount64() + 2000;
+    bool stopped = true;
+    for (HANDLE bridge : bridges) {
+        auto now = GetTickCount64();
+        DWORD remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+        if (WaitForSingleObject(bridge, remaining) != WAIT_OBJECT_0) stopped = false;
+        CloseHandle(bridge);
+    }
+    wprintf(L"[launch] matched %zu Codex Chrome bridge(s); %ls\n", bridges.size(),
+        stopped ? L"retrying activation" : L"could not release container");
+    fflush(stdout);
     return stopped;
 }
 
 inline BOOL launch(HANDLE job, const CodexEntry& entry, const std::wstring& command,
     const WCHAR* directory, const STARTUPINFOW& startup, PROCESS_INFORMATION* process,
-    bool newConsole, DWORD onlyPid = 0) {
+    bool newConsole, const std::vector<DWORD>& allowedPids = {}) {
     SYSTEMTIME since{};
     GetSystemTime(&since);
     for (int attempt = 0; ; ++attempt) {
@@ -117,7 +131,7 @@ inline BOOL launch(HANDLE job, const CodexEntry& entry, const std::wstring& comm
         if (CreatePackagedJobProcess(job, entry.alias.c_str(), copy.data(), directory, startup, process, newConsole))
             return TRUE;
         DWORD error = GetLastError();
-        if (error != ERROR_ACCESS_DENIED || attempt >= 3 || (!attempt && !disconnect(entry, since, onlyPid))) {
+        if (error != ERROR_ACCESS_DENIED || attempt >= 3 || (!attempt && !disconnect(entry, since, allowedPids))) {
             SetLastError(error);
             return FALSE;
         }
