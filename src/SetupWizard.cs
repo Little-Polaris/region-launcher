@@ -42,6 +42,7 @@ sealed class SetupWizard : Form
         footer.Controls.Add(skip);
         Controls.Add(page); Controls.Add(top); Controls.Add(footer);
         HomeTheme.Dialog(this, "欢迎使用 Region Launcher", new(640, 460), new(560, 420));
+        MinimizeBox = MaximizeBox = false;
         Icon = AppIcon.Load(new Size(32, 32));
         Show(0);
     }

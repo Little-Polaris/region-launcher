@@ -131,6 +131,7 @@ sealed class UpdateDownloadDialog : Form
         var footer = HomeTheme.Footer(stop); footer.Dock = DockStyle.Bottom;
         Controls.Add(body); Controls.Add(footer);
         HomeTheme.Dialog(this, "下载更新", new(440, 190), new(380, 180));
+        MinimizeBox = MaximizeBox = false;
         Icon = AppIcon.Load(new Size(32, 32));
         Shown += async (_, _) => {
             var progress = new Progress<double>(value => { bar.Value = (float)value; status.Text = $"已下载 {value:P0}"; });

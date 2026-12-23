@@ -111,6 +111,24 @@ var ui = new Thread(() =>
         if (!tail.Contains("启动器版本 ") || !tail.Contains("请在右上角菜单选择")) throw new Exception("Run log does not expose the current diagnostic file");
         using (var log = (Form)form.GetType().GetMethod("CreateRunLog", flags)!.Invoke(form, null)!) {
             static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(child => Descendants(child).Prepend(child));
+            static void CheckDialogButtons(Form dialog) {
+                if (dialog.MinimizeBox || dialog.MaximizeBox || !dialog.ControlBox)
+                    throw new Exception($"Unexpected caption buttons on {dialog.Text}");
+            }
+            CheckDialogButtons(log);
+            var configPath = Path.Combine(fixture, "switch.json");
+            File.WriteAllText(configPath, """{"type":"trojan","server":"192.0.2.1","port":443,"password":"fixture"}""");
+            using (var picker = (Form)Activator.CreateInstance(assembly.GetType("ProxySwitchDialog")!, configPath, null, null, null)!)
+                CheckDialogButtons(picker);
+            var host = Activator.CreateInstance(assembly.GetType("WizardHost")!, null, (Func<bool>)(() => false),
+                (Action)(() => {}), (Func<int>)(() => 0), (Action)(() => {}), (Func<bool>)(() => false), (Action<bool>)(_ => {}));
+            using (var wizard = (Form)Activator.CreateInstance(assembly.GetType("SetupWizard")!, host)!)
+                CheckDialogButtons(wizard);
+            var info = Activator.CreateInstance(assembly.GetType("UpdateInfo")!, new Version(1, 0), "", "", "", null, null, "");
+            using (var http = new System.Net.Http.HttpClient())
+            using (var download = (Form)Activator.CreateInstance(assembly.GetType("UpdateDownloadDialog")!, info, http)!)
+                CheckDialogButtons(download);
+            Console.WriteLine("PASS: four dialogs keep Close without Minimize or Maximize");
             var box = Descendants(log).OfType<TextBox>().Single();
             if (!box.Text.Contains("启动器版本 ")) throw new Exception("Log dialog is not wired to diagnostics");
             if (Descendants(log).Any(c => c.Text == "刷新")) throw new Exception("Run log still has a refresh button");

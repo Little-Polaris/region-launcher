@@ -238,6 +238,7 @@ sealed class Launcher : Form
     {
         var dialog = new Form { Icon = windowIcon };
         HomeTheme.Dialog(dialog, "运行日志", new(820, 500), new(420, 300));
+        dialog.MinimizeBox = dialog.MaximizeBox = false;
         var log = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
             BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(250, 251, 252), ForeColor = HomeTheme.Text, Font = new("Consolas", 9.5f) };
         var frame = new LogFrame { Dock = DockStyle.Fill };

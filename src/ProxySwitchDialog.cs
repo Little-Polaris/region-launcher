@@ -41,6 +41,7 @@ sealed class ProxySwitchDialog : Form
         Func<IReadOnlyList<JsonObject>, IProgress<(int Index, int? DelayMs)>, CancellationToken, Task>? measure = null, Guid? activeSource = null)
     {
         HomeTheme.Dialog(this, "切换节点", new(620, 500), new(540, 400));
+        MinimizeBox = MaximizeBox = false;
         apply.Enabled = false; apply.DialogResult = DialogResult.OK;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(20, 18, 20, 4), ColumnCount = 1, RowCount = 4 };
         layout.RowStyles.Add(new(SizeType.AutoSize)); layout.RowStyles.Add(new(SizeType.AutoSize));
