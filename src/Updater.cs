@@ -6,6 +6,8 @@ using System.Text.Json;
 
 sealed record UpdateInfo(Version Version, string Tag, string Notes, string Page, string? SetupUrl, string? SumsUrl, string SetupName);
 
+sealed record VerifiedInstaller(string Path, string Sha256);
+
 sealed class UpdateSettings
 {
     public bool AutoCheck { get; set; } = true;
@@ -67,8 +69,8 @@ static class Updater
         return new UpdateInfo(latest, tag, notes.Trim(), page, setup, sums, setupName);
     }
 
-    /// <summary>Downloads the installer and verifies it against the release's SHA-256 file. Returns the local path.</summary>
-    public static async Task<string> DownloadAsync(HttpClient http, UpdateInfo update, IProgress<double> progress, CancellationToken cancellationToken)
+    /// <summary>Downloads the installer and verifies it against the release's SHA-256 file. Reuses a deferred installer only after checking the current release digest.</summary>
+    public static async Task<VerifiedInstaller> DownloadAsync(HttpClient http, UpdateInfo update, IProgress<double> progress, CancellationToken cancellationToken)
     {
         if (update.SetupUrl == null || update.SumsUrl == null) throw new IOException("该版本没有提供安装程序或校验文件，请从发布页手动下载。");
         string sums = await http.GetStringAsync(update.SumsUrl, cancellationToken);
@@ -78,6 +80,12 @@ static class Updater
         string folder = Path.Combine(Path.GetTempPath(), "RegionLauncherUpdate");
         Directory.CreateDirectory(folder);
         string target = Path.Combine(folder, update.SetupName), partial = target + ".part";
+        if (File.Exists(target)) {
+            await using var cached = File.OpenRead(target);
+            string digest = Convert.ToHexString(await SHA256.HashDataAsync(cached, cancellationToken));
+            if (string.Equals(digest, expected, StringComparison.OrdinalIgnoreCase))
+                return new(target, digest);
+        }
         using (var response = await http.GetAsync(update.SetupUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken)) {
             response.EnsureSuccessStatusCode();
             long? total = response.Content.Headers.ContentLength;
@@ -97,15 +105,20 @@ static class Updater
             throw new IOException("下载的安装程序校验失败，已删除。请稍后重试或从发布页手动下载。");
         }
         File.Move(partial, target, true);
-        return target;
+        return new(target, actual);
     }
 
     /// <summary>Starts the verified installer in update mode; it waits for this process to exit before replacing files.</summary>
-    public static void StartInstaller(string setup, string root)
+    public static async Task StartInstallerAsync(VerifiedInstaller setup, string root, CancellationToken token)
     {
-        var psi = new ProcessStartInfo(setup) { UseShellExecute = false };
+        // The prompt may stay open indefinitely. Hold a read lock through process creation.
+        await using var file = File.OpenRead(setup.Path);
+        if (Convert.ToHexString(await SHA256.HashDataAsync(file, token)) != setup.Sha256)
+            throw new IOException("等待确认期间更新包发生变化，请重新检查更新。");
+        token.ThrowIfCancellationRequested();
+        var psi = new ProcessStartInfo(setup.Path) { UseShellExecute = false };
         foreach (string arg in new[] { "/update", root, "/pid", Environment.ProcessId.ToString() }) psi.ArgumentList.Add(arg);
-        Process.Start(psi)?.Dispose();
+        using var process = Process.Start(psi) ?? throw new IOException("未能启动安装程序，请稍后重试。");
     }
 }
 
@@ -115,7 +128,7 @@ sealed class UpdateDownloadDialog : Form
     readonly AntdUI.Progress bar = new() { Dock = DockStyle.Top, Height = 28, Radius = 6 };
     readonly Label status = new() { Dock = DockStyle.Top, AutoSize = false, Height = 30, ForeColor = HomeTheme.Muted, TextAlign = ContentAlignment.MiddleLeft };
     readonly CancellationTokenSource cancel = new();
-    public string? Result { get; private set; }
+    public VerifiedInstaller? Result { get; private set; }
     public Exception? Error { get; private set; }
 
     public UpdateDownloadDialog(UpdateInfo update, HttpClient http)

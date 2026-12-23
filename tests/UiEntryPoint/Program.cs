@@ -116,6 +116,7 @@ var ui = new Thread(() =>
                     throw new Exception($"Unexpected caption buttons on {dialog.Text}");
             }
             CheckDialogButtons(log);
+            UpdateTests.Run(assembly, form);
             var configPath = Path.Combine(fixture, "switch.json");
             File.WriteAllText(configPath, """{"type":"trojan","server":"192.0.2.1","port":443,"password":"fixture"}""");
             using (var picker = (Form)Activator.CreateInstance(assembly.GetType("ProxySwitchDialog")!, configPath, null, null, null)!)

@@ -390,7 +390,7 @@ sealed class Launcher : Form
                     "发现新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes) Installation.OpenUrl(update.Page);
                 return;
             }
-            if (MessageDialog.Show(this, $"发现新版本 {update.Version}（当前 {Updater.Current}）。\n\n{notes}\n\n现在更新吗？更新时启动器会退出并结束全部运行中的程序，节点、订阅和程序列表会保留。",
+            if (MessageDialog.Show(this, $"发现新版本 {update.Version}（当前 {Updater.Current}）。\n\n{notes}\n\n现在获取更新包吗？下载并校验后会再询问是否安装。",
                 "发现新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             using var download = new UpdateDownloadDialog(update, http);
             var result = download.ShowDialog(this);
@@ -400,8 +400,20 @@ sealed class Launcher : Form
                 return;
             }
             if (result != DialogResult.OK || download.Result == null) return;
-            Append($"已下载并校验 {update.SetupName}，退出后开始安装。");
-            Updater.StartInstaller(download.Result, root);
+            Append($"更新包 {update.SetupName} 校验通过。");
+            if (exiting || !MessageDialog.ConfirmInstall(this, update.Version)) {
+                Append("已暂缓安装，稍后可通过“检查更新”继续。");
+                return;
+            }
+            try {
+                await Updater.StartInstallerAsync(download.Result, root, shutdown.Token);
+            }
+            catch (OperationCanceledException) when (exiting) { return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException) {
+                Append("启动安装程序失败：" + ex.Message);
+                if (!exiting) MessageDialog.Show(this, ex.Message, "无法启动安装程序", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             _ = ExitAsync();
         } finally { http?.Dispose(); checkingUpdate = false; UpdateActions(); }
     }
