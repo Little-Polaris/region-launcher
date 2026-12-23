@@ -36,7 +36,7 @@ static class PackageExecutable
         return executable;
     }
 
-    static (string Family, Version Version, string Architecture)? Parse(string fullName)
+    internal static (string Family, Version Version, string Architecture)? Parse(string fullName)
     {
         var parts = fullName.Split('_');
         if (parts.Length != 5 || parts[0].Length == 0 || parts[4].Length != 13 || parts[3].Length != 0 ||

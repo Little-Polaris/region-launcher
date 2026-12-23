@@ -381,12 +381,26 @@ sealed class MessageDialog : Form
         return Ask(owner, text, title, icon, choices);
     }
 
+    internal static bool ConfirmRestart(Form owner, bool updated)
+    {
+        using var dialog = new MessageDialog(
+            "此实例未使用启动器的网络和地区设置。请先保存工作，确认后将请求关闭该实例，再由启动器重新启动。不会强制结束进程。",
+            updated ? "ChatGPT 更新后已在启动器外运行" : "ChatGPT 已在启动器外运行",
+            [("关闭并重启", DialogResult.Yes), ("取消", DialogResult.Cancel)], MessageBoxIcon.Warning);
+        return ConfirmExplicitly(owner, dialog);
+    }
+
     internal static bool ConfirmInstall(Form owner, Version version)
     {
         using var dialog = new MessageDialog(
             $"Region Launcher {version} 已下载并通过校验。\n\n立即安装会退出启动器，并关闭所有由启动器启动的程序。请先保存工作。\n\n选择“稍后安装”可继续使用，之后从“更多 → 检查更新”继续安装。",
             "现在安装更新吗？", [("立即安装", DialogResult.Yes), ("稍后安装", DialogResult.Cancel)], MessageBoxIcon.Warning);
-        // Download completion can coincide with keyboard input meant for another window.
+        return ConfirmExplicitly(owner, dialog);
+    }
+
+    static bool ConfirmExplicitly(Form owner, MessageDialog dialog)
+    {
+        // A background event can coincide with keyboard input meant for another window.
         dialog.AcceptButton = dialog.CancelButton;
         dialog.ActiveControl = (Control?)dialog.CancelButton;
         return dialog.ShowDialog(owner) == DialogResult.Yes;

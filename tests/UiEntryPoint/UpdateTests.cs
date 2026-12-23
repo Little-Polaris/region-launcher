@@ -6,7 +6,14 @@ static class UpdateTests
 {
     public static void Run(Assembly assembly, Form owner)
     {
-        var confirm = assembly.GetType("MessageDialog")!.GetMethod("ConfirmInstall", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var method in new[] { "ConfirmInstall", "ConfirmRestart" })
+            Decisions(assembly.GetType("MessageDialog")!.GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)!, owner);
+        Task.Run(() => CacheAsync(assembly)).GetAwaiter().GetResult();
+        Console.WriteLine("PASS: install and ChatGPT restart require explicit approval, verified cache reused, changed files rejected");
+    }
+
+    static void Decisions(MethodInfo confirm, Form owner)
+    {
         foreach (var action in new[] { "close", "default", "install" }) {
             Exception failure = null;
             owner.BeginInvoke(() => {
@@ -14,18 +21,16 @@ static class UpdateTests
                 try {
                     if (dialog.AcceptButton != dialog.CancelButton || dialog.CancelButton.DialogResult != DialogResult.Cancel ||
                         dialog.ActiveControl != dialog.CancelButton)
-                        throw new Exception("Install confirmation did not default to later");
+                        throw new Exception("Unsafe confirmation default");
                     if (action == "close") dialog.Close();
                     else if (action == "default") dialog.AcceptButton.PerformClick();
                     else FindInstall(dialog).PerformClick();
                 } catch (Exception ex) { failure = ex; dialog.Close(); }
             });
-            var approved = (bool)confirm.Invoke(null, [owner, new Version(1, 0)])!;
+            var approved = (bool)confirm.Invoke(null, [owner, confirm.Name == "ConfirmInstall" ? new Version(1, 0) : true])!;
             if (failure != null) throw failure;
-            if (approved != (action == "install")) throw new Exception("Unexpected install decision");
+            if (approved != (action == "install")) throw new Exception("Unexpected confirmation decision");
         }
-        Task.Run(() => CacheAsync(assembly)).GetAwaiter().GetResult();
-        Console.WriteLine("PASS: install requires explicit approval, verified cache reused, changed files rejected");
     }
 
     static IButtonControl FindInstall(Control parent) => Descendants(parent).OfType<IButtonControl>().Single(b => b.DialogResult == DialogResult.Yes);

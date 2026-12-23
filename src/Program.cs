@@ -617,10 +617,76 @@ sealed class Launcher : Form
         RestoreWindow();
         MessageDialog.Show(this, message, title, MessageBoxButtons.OK, error != null ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
     }
-    async Task StartSession(LaunchApplication selected)
+    async Task WatchChatGptAsync(LaunchApplication entry, string image, int pid, string job, Version version)
+    {
+        var token = shutdown.Token;
+        try {
+            using var root = RunningApplications.Member(pid, job, DateTime.Now.AddMinutes(-2));
+            if (root == null) return;
+            await root.WaitForExitAsync(token);
+            // Windows can activate the upgraded package outside our job. Never adopt a running
+            // process: networking and region settings must be prepared before its first thread runs.
+            for (int attempt = 0; attempt < 30; attempt++) {
+                await Task.Delay(1000, token);
+                var updated = PackageExecutable.Resolve(image);
+                if (ChatGptInstance.PackageVersion(updated) is not Version next || next <= version) continue;
+                using var external = ChatGptInstance.Find(updated);
+                if (external == null) continue;
+                if (InCurrentGroup(external.Id)) return;
+                Append($"[ChatGPT] 更新 {version} → {next} 后发现组外实例 PID={external.Id}。");
+                var current = applicationList?.Applications.FirstOrDefault(a => a.Id == entry.Id);
+                if (current == null || !ApplicationLibrary.ResolvePath(current.Application).Equals(updated, StringComparison.OrdinalIgnoreCase)) return;
+                if (!preparing && Visible && Enabled && WindowState != FormWindowState.Minimized && !checkingUpdate) {
+                    await LaunchWithCheckAsync(current, external.Id);
+                } else {
+                    tray.ShowBalloonTip(10000, "ChatGPT 更新后已在启动器外运行",
+                        "当前实例未使用启动器环境。保存工作后，请在启动器中点击 ChatGPT 重新启动。", ToolTipIcon.Warning);
+                }
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { Append("[ChatGPT] 更新后检查失败：" + ex.Message); }
+    }
+
+    bool InCurrentGroup(int pid)
+    {
+        if (running.Tracked(pid)) return true;
+        if (currentJob == null || session is not { HasExited: false }) return false;
+        using var member = RunningApplications.Member(pid, currentJob, DateTime.UnixEpoch);
+        return member != null;
+    }
+
+    async Task<bool> CheckChatGptAsync(string target, int? updatedPid)
+    {
+        using var other = ChatGptInstance.Find(target);
+        if (other == null) return updatedPid == null;
+        if (InCurrentGroup(other.Id)) {
+            if (!running.Tracked(other.Id) && currentJob != null) running.Track("ChatGPT", other.Id, currentJob, DateTime.UnixEpoch);
+            Append($"[ChatGPT] PID={other.Id} 已在当前环境，切到前台。");
+            running.ActivateProcess(other.Id);
+            return false;
+        }
+        if (updatedPid.HasValue && updatedPid != other.Id) return false;
+        Append($"[ChatGPT] 发现同一用户的组外实例 PID={other.Id}，等待用户确认。");
+        if (!MessageDialog.ConfirmRestart(this, updatedPid.HasValue)) return false;
+        if (!await ChatGptInstance.RequestCloseAsync(other, shutdown.Token)) {
+            Append("[ChatGPT] 实例仍在运行，需要从托盘退出。");
+            if (MessageDialog.Ask(this, "请从系统托盘右键 ChatGPT，选择退出，随后点击重试。启动器不会强制结束进程。",
+                "ChatGPT 仍在运行", MessageBoxIcon.Information, ("重试", DialogResult.Retry), ("取消", DialogResult.Cancel)) != DialogResult.Retry) return false;
+        }
+        shutdown.Token.ThrowIfCancellationRequested();
+        using var remaining = ChatGptInstance.Find(target);
+        if (other.HasExited && remaining == null) return true;
+        Append("[ChatGPT] 组外实例仍在运行，取消本次启动。");
+        MessageDialog.Show(this, "请完全退出组外 ChatGPT 后再启动。", "ChatGPT 仍在运行", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return false;
+    }
+
+    Task StartSession(LaunchApplication selected) => LaunchWithCheckAsync(selected, null);
+    async Task LaunchWithCheckAsync(LaunchApplication selected, int? updatedPid)
     {
         if (!BeginPreparation(out long operation, selected.Id)) return;
-        bool join = session != null;
         try
         {
             ApplicationLibrary.ValidateEntry(selected);
@@ -631,9 +697,14 @@ sealed class Launcher : Form
                 try { library.Save(updated); applicationList = updated; }
                 catch (Exception ex) { Append("无法保存上次启动的软件：" + ex.Message); }
             }
-            Append($"请求启动软件：{selected.Name}；程序={target}；模式={(join ? "加入当前环境" : "新建环境")}。");
+            Append($"请求启动软件：{selected.Name}；程序={target}；模式={(session != null ? "加入当前环境" : "新建环境")}。");
             foreach (string s in new[] { app, appArgs }) if (s.Contains('\n') || s.Contains('\r') || s.Contains('\0')) throw new ArgumentException("配置不能包含换行符或空字符。");
             if (!dedicatedProxy.Configured) throw new IOException("请先配置独立代理和专用 DNS，程序尚未启动。");
+            var packageVersion = ChatGptInstance.PackageVersion(target);
+            if (packageVersion != null && !await CheckChatGptAsync(target, updatedPid)) return;
+            if (updatedPid != null && packageVersion == null) return;
+            shutdown.Token.ThrowIfCancellationRequested();
+            bool join = session != null;
             string dnsAddress = dedicatedProxy.DnsAddress;
             await CheckProxy();
             shutdown.Token.ThrowIfCancellationRequested();
@@ -662,6 +733,8 @@ sealed class Launcher : Form
             void OnStarted(int pid)
             {
                 running.Track(selected.Name, pid, job);
+                if (packageVersion != null)
+                    _ = TrackOperation(() => WatchChatGptAsync(selected, target, pid, job, packageVersion));
                 EndPreparation(operation);
             }
             if (join)

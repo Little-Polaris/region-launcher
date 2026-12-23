@@ -45,6 +45,20 @@ if (entry.GetCustomAttribute<STAThreadAttribute>() == null)
 Console.WriteLine("PASS: published UI entry point uses STA.");
 
 var assembly = entry.DeclaringType!.Assembly;
+if (args.Length == 2 && args[1] == "--inspect-chatgpt") {
+    var type = assembly.GetType("ChatGptInstance")!;
+    var flags = BindingFlags.Static | BindingFlags.NonPublic;
+    var candidates = System.Diagnostics.Process.GetProcessesByName("ChatGPT");
+    try {
+        var self = System.Diagnostics.Process.GetCurrentProcess();
+        var target = candidates.First(p => p.SessionId == self.SessionId).MainModule!.FileName;
+        using var match = (System.Diagnostics.Process)type.GetMethod("Find", flags)!.Invoke(null, [target]);
+        if (match == null) throw new Exception("Current session package not recognized");
+        Console.WriteLine($"PASS: resolved ChatGPT main PID={match.Id} among {candidates.Length} processes");
+    } finally { foreach (var p in candidates) p.Dispose(); }
+    return;
+}
+ChatGptTests.Run(assembly);
 SingleInstanceTests.Run(args[0], Path.Combine(AppContext.BaseDirectory, "test-data", "single-" + Guid.NewGuid().ToString("N")));
 var catalog = assembly.GetType("WindowsSettings") ?? throw new Exception("Missing Windows settings catalog");
 var regions = ((System.Collections.IEnumerable)catalog.GetMethod("Regions")!.Invoke(null, null)!).Cast<object>().ToList();

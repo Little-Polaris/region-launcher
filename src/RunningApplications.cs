@@ -120,11 +120,12 @@ sealed class RunningApplications : Panel
         FitWidth();
     }
 
-    public void Track(string name, int pid, string jobName)
+    public void Track(string name, int pid, string jobName) => Track(name, pid, jobName, DateTime.Now.AddMinutes(-2));
+
+    internal void Track(string name, int pid, string jobName, DateTime since)
     {
         // Some programs (for example Claude) start through a stub that launches the real app and exits at once;
         // follow it to the app it started inside the same environment.
-        var since = DateTime.Now.AddMinutes(-2);
         var process = Member(pid, jobName, since) ?? Successor(pid, jobName, since);
         if (process == null) return;
         if (Tracked(process.Id)) { process.Dispose(); return; }
@@ -132,7 +133,15 @@ sealed class RunningApplications : Panel
         UpdateCount();
     }
 
-    bool Tracked(int pid) => list.Items.Cast<Entry>().Any(entry => entry.Process.Id == pid && !entry.Process.HasExited);
+    internal void ActivateProcess(int pid)
+    {
+        var entry = list.Items.Cast<Entry>().FirstOrDefault(item => item.Process.Id == pid && !item.Process.HasExited);
+        if (entry == null) return;
+        list.SelectedItem = entry;
+        ActivateSelected();
+    }
+
+    internal bool Tracked(int pid) => list.Items.Cast<Entry>().Any(entry => entry.Process.Id == pid && !entry.Process.HasExited);
 
     static DateTime StartTime(Process process)
     {
@@ -142,7 +151,7 @@ sealed class RunningApplications : Panel
 
     // A live process with this PID inside the environment's job that started no earlier than `since`;
     // never manage an unrelated or recycled PID.
-    static Process? Member(int pid, string jobName, DateTime since)
+    internal static Process? Member(int pid, string jobName, DateTime since)
     {
         Process? process = null;
         try
@@ -175,7 +184,7 @@ sealed class RunningApplications : Panel
         return null;
     }
 
-    static Dictionary<int, int> ParentMap()
+    internal static Dictionary<int, int> ParentMap()
     {
         var map = new Dictionary<int, int>();
         using var snapshot = CreateToolhelp32Snapshot(2, 0);
