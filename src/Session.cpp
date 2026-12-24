@@ -205,7 +205,7 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     if (!ready || !stop || (joining && WaitForSingleObject(ready, 0) != WAIT_OBJECT_0)) return error(L"Session is not ready");
     auto requestStop = [&]() { if (!joining) SetEvent(stop); };
 #ifdef REGION_VERIFY_SOCKET_GUARD
-    JobGuard guard(RegisterSocketGuard);
+    JobGuard guard([](DWORD pid) { return RegisterSocketGuard(pid, true); });
     if (!localeOnly && !joining && !guard.start(sessionJob)) return error(L"Cannot monitor process group");
 #endif
     HANDLE engine = nullptr;

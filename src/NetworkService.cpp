@@ -62,7 +62,7 @@ static bool owned(HANDLE object) {
 }
 #ifdef REGION_VERIFY_SOCKET_GUARD
 #include "../vendor/windivert/WinDivert-2.2.2-A/include/windivert.h"
-struct ProcessGuard { DWORD pid; HANDLE process, filter; };
+struct ProcessGuard { DWORD pid; HANDLE process, filter; bool discovered; };
 static std::vector<ProcessGuard> processGuards;
 
 static void releaseGuards(bool all) {
@@ -74,7 +74,7 @@ static void releaseGuards(bool all) {
     }
 }
 
-static NetworkReply registerSocketGuard(DWORD pid) {
+static NetworkReply registerSocketGuard(DWORD pid, bool discovered) {
     NetworkReply reply;
     if (!activeWorker || WaitForSingleObject(activeWorker, 0) != WAIT_TIMEOUT) {
         reply.error = ERROR_NOT_READY; return reply;
@@ -88,8 +88,12 @@ static NetworkReply registerSocketGuard(DWORD pid) {
         if (process) CloseHandle(process);
         reply.error = ERROR_ACCESS_DENIED; return reply;
     }
-    for (const auto& guard : processGuards) {
-        if (guard.pid == pid) { CloseHandle(process); return reply; }
+    ProcessGuard* upgrade = nullptr;
+    for (auto& guard : processGuards) {
+        if (guard.pid != pid) continue;
+        if (discovered || !guard.discovered) { CloseHandle(process); return reply; }
+        upgrade = &guard;
+        break;
     }
     static HMODULE driver = LoadLibraryExW((directory() + L"\\WinDivert.dll").c_str(),
         nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -101,11 +105,18 @@ static NetworkReply registerSocketGuard(DWORD pid) {
         " and (remoteAddr < 172.16.0.0 or remoteAddr > 172.31.255.255)"
         " and (remoteAddr < 192.168.0.0 or remoteAddr > 192.168.255.255)"
         " and (remoteAddr < 169.254.0.0 or remoteAddr > 169.254.255.255)))";
+    // Keep ordinary registrations fully blocked. Only a job-discovered
+    // process can use the worker's transparent IPv4 TCP relay.
+    if (discovered) rule += " and (protocol != 6 or ipv6 or remotePort == 53)";
     HANDLE filter = open(rule.c_str(), WINDIVERT_LAYER_SOCKET, 0, WINDIVERT_FLAG_DROP | WINDIVERT_FLAG_RECV_ONLY);
     if (filter == INVALID_HANDLE_VALUE) {
         reply.error = GetLastError(); CloseHandle(process); return reply;
     }
-    processGuards.push_back({pid, process, filter});
+    if (upgrade) {
+        CloseHandle(upgrade->filter);
+        CloseHandle(upgrade->process);
+        *upgrade = {pid, process, filter, false};
+    } else processGuards.push_back({pid, process, filter, discovered});
     return reply;
 }
 #endif
@@ -151,7 +162,7 @@ static NetworkReply startWorker(HANDLE pipe, const NetworkRequest& request) {
     HANDLE handles[6] = {}; // job, ready, stop, actual client process, service shutdown, service process
     auto cleanup = [&]() { for (HANDLE h : handles) if (h) CloseHandle(h); CloseHandle(client); };
     const uint64_t source[] = {request.job, request.ready, request.stop};
-    #ifdef REGION_VERIFY_SCOPED_CAPTURE
+    #if defined(REGION_VERIFY_SCOPED_CAPTURE) || defined(REGION_VERIFY_SOCKET_GUARD)
     const DWORD tagAccess = JOB_OBJECT_SET_ATTRIBUTES;
 #else
     const DWORD tagAccess = 0;
@@ -247,7 +258,7 @@ static void WINAPI serviceMain(DWORD, LPWSTR*) {
                 bool startingWorker = true;
 #ifdef REGION_VERIFY_SOCKET_GUARD
                 startingWorker = request.version != SocketGuardRequestVersion;
-                auto reply = startingWorker ? startWorker(pipe, request) : registerSocketGuard(request.port);
+                auto reply = startingWorker ? startWorker(pipe, request) : registerSocketGuard(request.port, request.job == 1);
 #else
                 auto reply = startWorker(pipe, request);
 #endif
@@ -273,9 +284,6 @@ static int worker(int argc, WCHAR** argv) {
     if (!port || port>65535 || loopback>1 || (dns && (ntohl(dns)>>24)!=127)) return ERROR_INVALID_PARAMETER;
     // Only this protected installation supplies privileged code and logs.
     networkLog = OpenNetworkLog((directory()+L"\\logs\\network.log").c_str());
-#ifdef REGION_VERIFY_SOCKET_GUARD
-    logLine("Socket guard verification worker ready");
-#else
     HMODULE core=LoadLibraryExW((directory()+L"\\ProxyBridgeCore.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!core) return GetLastError();
 #define IMPORT(fn) auto fn=reinterpret_cast<decltype(&::fn)>(GetProcAddress(core,#fn)); if(!fn) return ERROR_PROC_NOT_FOUND
@@ -293,7 +301,7 @@ static int worker(int argc, WCHAR** argv) {
             ProxyBridge_AddRule("*","*","53","*",RULE_PROTOCOL_BOTH,RULE_ACTION_PROXY,id,TRUE);
     }
     ok=ok && ProxyBridge_AddRule("*","*","*","*",RULE_PROTOCOL_BOTH,RULE_ACTION_PROXY,id,loopback);
-#ifdef REGION_VERIFY_SCOPED_CAPTURE
+#if defined(REGION_VERIFY_SCOPED_CAPTURE) || defined(REGION_VERIFY_SOCKET_GUARD)
     auto startTagged = reinterpret_cast<decltype(&::ProxyBridge_StartForJob)>(GetProcAddress(core,"ProxyBridge_StartForJob"));
     JOBOBJECT_NET_RATE_CONTROL_INFORMATION rate = {};
     rate.ControlFlags = static_cast<JOB_OBJECT_NET_RATE_CONTROL_FLAGS>(
@@ -305,12 +313,10 @@ static int worker(int argc, WCHAR** argv) {
     ok = ok && ProxyBridge_Start();
 #endif
     if(!ok) { logLine("Network engine startup failed"); return ERROR_NOT_READY; }
-#endif
+    logLine("Network worker ready");
     SetEvent(h[1]); HANDLE waits[]={h[2],h[3],h[4],h[5]}; WaitForMultipleObjects(4,waits,FALSE,INFINITE);
     TerminateJobObject(scopeJob,1);
-#ifndef REGION_VERIFY_SOCKET_GUARD
     ProxyBridge_Stop();
-#endif
     if(networkLog) fclose(networkLog);
     for(HANDLE handle:h) CloseHandle(handle); return 0;
 }

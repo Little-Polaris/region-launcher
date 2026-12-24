@@ -830,7 +830,7 @@ RuleAction check_process_rule(UINT32 src_ip, UINT16 src_port, UINT32 dest_ip, UI
     // A job object identifies this launch, independently of executable name/path.
     if (region_scope != NULL && !region_scope(pid)) return RULE_ACTION_DIRECT;
     if (!get_process_name_from_pid(pid, process_name, sizeof(process_name)))
-        return RULE_ACTION_DIRECT;
+        return region_scope ? RULE_ACTION_BLOCK : RULE_ACTION_DIRECT;
 
     // Use unified rule matching function
     UINT32 proxy_config_id = 0;

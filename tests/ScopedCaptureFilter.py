@@ -5,7 +5,8 @@ def fmt(start,end):
     section=src.split(start,1)[1].split(end,1)[0]
     return ''.join(re.findall(r'"([^"\n]+)"',section))
 base=fmt('snprintf(filter, sizeof(filter),','g_local_relay_port,')%((31400,31400,31401,31401)*3)
-scoped=fmt('snprintf(scoped, sizeof(scoped),','filter, REGION_JOB_DSCP')%(base,168,171,31400,31400,31401,31401)
+hybrid=fmt('snprintf(scoped, sizeof(scoped),','filter, (unsigned)g_local_relay_port')%(base,31400,168,171)
+scoped=fmt('// Job QoS is verified before this filter is enabled.', 'filter, REGION_JOB_DSCP')%(base,168,171,31400,31400,31401,31401)
 assert len(base)<2048 and len(scoped)<3072
 w=c.WinDLL(str(root/'vendor/windivert/WinDivert-2.2.2-A/x64/WinDivert.dll'),use_last_error=True)
 fn=w.WinDivertHelperEvalFilter
@@ -17,6 +18,14 @@ def matches(expr,tag=0,ecn=0,port=443,flags=16,udp=False,loop=False,dst=0xc63364
     struct.pack_into('<I',addr,8,(1<<17)|(loop<<18))
     return bool(fn(expr.encode(),packet,len(packet),bytes(addr)))
 assert matches(base) and not matches(scoped)
+assert matches(hybrid,flags=2) and matches(hybrid,sport=31400)
+assert not matches(hybrid,flags=18) and not matches(hybrid,loop=True,tag=42)
+for tag in range(64):
+    for ecn in range(4):
+        assert matches(hybrid, tag=tag, ecn=ecn) == (tag == 42)
+        assert not matches(hybrid, tag=tag, ecn=ecn, udp=True)
+        assert not matches(hybrid, tag=tag, ecn=ecn, flags=2, dst=0xc0a80101)
+print("PASS: TCP fallback captures SYN, tagged payload and relay replies; skips ordinary payload, LAN and UDP")
 assert all(matches(scoped,tag=42,ecn=i) for i in range(4))
 assert all(not matches(scoped,tag=i) for i in (0,41,43,63))
 assert all(matches(scoped,**case) for case in [dict(flags=2),dict(loop=True),dict(port=31400),dict(port=53)])

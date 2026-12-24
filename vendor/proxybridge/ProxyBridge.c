@@ -965,6 +965,13 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 if (action == RULE_ACTION_PROXY && is_broadcast_or_multicast(orig_dest_ip))
                     action = RULE_ACTION_DIRECT;
 
+#ifdef REGION_VERIFY_SOCKET_GUARD
+                // A managed handshake must never use a direct decision. With no
+                // owner yet, hold back marked SYNs until the TCP stack retries.
+                BOOL marked = (ip_header->TOS >> 2) == REGION_JOB_DSCP;
+                if ((!pid && marked) || (action == RULE_ACTION_PROXY && !marked))
+                    action = RULE_ACTION_BLOCK;
+#endif
                 // only new TCP/SYN inital fist packet
                 if (g_connection_callback != NULL && tcp_header->Syn && !tcp_header->Ack && pid > 0)
                 {
@@ -1298,6 +1305,7 @@ static BOOL start_capture(BOOL tagged_job)
         return FALSE;
     }
 
+#ifndef REGION_VERIFY_SOCKET_GUARD
     if (any_socks5_config())
     {
         udp_relay_thread = CreateThread(NULL, 1, udp_relay_server, NULL, 0, NULL);
@@ -1314,7 +1322,13 @@ static BOOL start_capture(BOOL tagged_job)
         }
     }
 
+#endif
     Sleep(500);
+    if (WaitForSingleObject(proxy_thread, 0) != WAIT_TIMEOUT) {
+        log_message("TCP relay failed to start");
+        ProxyBridge_Stop();
+        return FALSE;
+    }
 
     // "not impostor" ensures WinDivert never re-captures packets it already injected.
     // Without this, each WinDivertSend re-enters the capture queue, creating
@@ -1352,6 +1366,15 @@ static BOOL start_capture(BOOL tagged_job)
     }
 
     if (tagged_job) {
+#ifdef REGION_VERIFY_SOCKET_GUARD
+        // The TCP handshake is checked even if QoS marking fails. Bulk traffic
+        // outside the job and all UDP stay out of this additional relay.
+        int len = snprintf(scoped, sizeof(scoped),
+            "(%s) and ip and tcp and outbound and not loopback and "
+            "(tcp.SrcPort == %u or (tcp.Syn and not tcp.Ack) or "
+            "(ip.TOS >= %u and ip.TOS <= %u))",
+            filter, (unsigned)g_local_relay_port, REGION_JOB_DSCP * 4u, REGION_JOB_DSCP * 4u + 3u);
+#else
         // Job QoS is verified before this filter is enabled. Keep all non-default
         // UDP DSCP classes under inspection, including the managed job mark.
         int len = snprintf(scoped, sizeof(scoped),
@@ -1363,6 +1386,7 @@ static BOOL start_capture(BOOL tagged_job)
             filter, REGION_JOB_DSCP * 4u, REGION_JOB_DSCP * 4u + 3u,
             (unsigned)g_local_relay_port, (unsigned)g_local_relay_port,
             (unsigned)LOCAL_UDP_RELAY_PORT, (unsigned)LOCAL_UDP_RELAY_PORT);
+#endif
         if (len < 0 || (size_t)len >= sizeof(scoped)) {
             ProxyBridge_Stop();
             return FALSE;
@@ -1476,7 +1500,7 @@ PROXYBRIDGE_API BOOL ProxyBridge_StartForJob(HANDLE job)
         (info.ControlFlags & JOB_OBJECT_NET_RATE_CONTROL_DSCP_TAG) &&
         (info.ControlFlags & JOB_OBJECT_NET_RATE_CONTROL_ENABLE) &&
         info.DscpTag == REGION_JOB_DSCP;
-    return start_capture(tagged);
+    return tagged && start_capture(TRUE);
 }
 
 PROXYBRIDGE_API BOOL ProxyBridge_Stop(void)

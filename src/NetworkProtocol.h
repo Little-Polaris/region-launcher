@@ -78,10 +78,13 @@ inline bool exchangeNetwork(NetworkRequest wire, NetworkReply& reply) {
 }
 
 #ifdef REGION_VERIFY_SOCKET_GUARD
-inline bool RegisterSocketGuard(DWORD pid) {
+inline bool RegisterSocketGuard(DWORD pid, bool discovered = false) {
     NetworkRequest request;
     request.version = SocketGuardRequestVersion;
     request.port = pid;
+    // Guard registration only: a job notification may precede the synchronous
+    // child registration. A later synchronous request must tighten the guard.
+    request.job = discovered ? 1 : 0;
     NetworkReply reply;
     if (!exchangeNetwork(request, reply)) return false;
     if (reply.version == ProtocolVersion && !reply.error) return true;

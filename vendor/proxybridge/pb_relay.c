@@ -528,6 +528,9 @@ DWORD WINAPI local_proxy_server(LPVOID arg)
     }
 
     // IPv6 loopback listener for redirected IPv6 TCP
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    SOCKET listen_sock6 = INVALID_SOCKET;
+#else
     SOCKET listen_sock6 = socket(AF_INET6, SOCK_STREAM, 0);
     if (listen_sock6 != INVALID_SOCKET)
     {
@@ -553,6 +556,7 @@ DWORD WINAPI local_proxy_server(LPVOID arg)
         }
     }
 
+#endif
     log_message("Local proxy listening on port %d", g_local_relay_port);
 
     while (running)
