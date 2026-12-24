@@ -13,12 +13,21 @@ struct Less {
 };
 using Values = std::map<std::wstring, std::wstring, Less>;
 inline const wchar_t* const owned[] = {
+    L"REGION_LAUNCHER_PROXY_PORT",
     L"REGION_LAUNCHER_LOCALE", L"REGION_LAUNCHER_REGION", L"REGION_LAUNCHER_GEO",
     L"REGION_LAUNCHER_TIMEZONE", L"REGION_LAUNCHER_DST", L"REGION_LAUNCHER_NETWORK",
     L"REGION_LAUNCHER_CONNECT_PIPE", L"REGION_LAUNCHER_DNS_ADDRESS", L"TZ", L"LANG", L"LC_ALL",
     L"REGION_LAUNCHER_JOB", L"REGION_LAUNCHER_LINK_ENABLED", L"REGION_LAUNCHER_LINK_EXE",
     L"REGION_LAUNCHER_LINK_PROFILE", L"REGION_LAUNCHER_LINK_TEMP", L"REGION_LAUNCHER_LINK_PROFILE_NAME"
 };
+// Only a validated loopback endpoint is exported. Never inherit host proxy credentials.
+inline Values proxy(const std::wstring& port) {
+    if (port.empty() || port.size() > 5 || port.find_first_not_of(L"0123456789") != std::wstring::npos ||
+        _wtoi(port.c_str()) < 1 || _wtoi(port.c_str()) > 65535) throw std::invalid_argument("Invalid proxy port");
+    auto url = L"http://127.0.0.1:" + port;
+    return {{L"HTTP_PROXY", url}, {L"HTTPS_PROXY", url}, {L"ALL_PROXY", url},
+        {L"NO_PROXY", L"localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16"}};
+}
 inline Values capture() {
     Values result;
     for (auto name : owned) {
@@ -59,8 +68,14 @@ inline std::vector<wchar_t> build(void* input, DWORD flags, const Values& inheri
     // without copying unrelated parent credentials or settings into the child.
     for (auto name : owned) values.erase(name);
     values.insert(inherited.begin(), inherited.end());
-    if (inherited.count(L"REGION_LAUNCHER_NETWORK"))
+    if (inherited.count(L"REGION_LAUNCHER_NETWORK")) {
         for (auto name : {L"HTTP_PROXY", L"HTTPS_PROXY", L"ALL_PROXY", L"NO_PROXY"}) values.erase(name);
+        auto port = inherited.find(L"REGION_LAUNCHER_PROXY_PORT");
+        if (port != inherited.end()) {
+            auto settings = proxy(port->second);
+            values.insert(settings.begin(), settings.end());
+        }
+    }
     std::vector<wchar_t> result;
     for (const auto& [name, value] : values) {
         result.insert(result.end(), name.begin(), name.end()); result.push_back(L'=');

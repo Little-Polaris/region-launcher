@@ -11,6 +11,10 @@
 #include "UnicodeInjection.h"
 #include "ConnectBroker.h"
 #include "JobProcess.h"
+#include "ChildEnvironment.h"
+#ifdef REGION_VERIFY_SOCKET_GUARD
+#include "JobGuard.h"
+#endif
 #include "CodexBridge.h"
 #ifdef REGION_VERIFY_SOCKET_GUARD
 #include "SessionObjectSecurity.h"
@@ -172,7 +176,13 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     if (!localeOnly) {
         // Windows environment names are case-insensitive; only this process and
         // its children change. The host proxy remains available to outside apps.
-        for (auto name : {L"HTTP_PROXY", L"HTTPS_PROXY", L"ALL_PROXY", L"NO_PROXY"}) SetEnvironmentVariableW(name, nullptr);
+        auto port = get(L"ProxyPort", L"7890");
+        try {
+            auto settings = ChildEnvironment::proxy(port);
+            settings[L"REGION_LAUNCHER_PROXY_PORT"] = port;
+            for (const auto& [key, value] : settings)
+                if (!SetEnvironmentVariableW(key.c_str(), value.c_str())) return error(L"Cannot set session proxy");
+        } catch (const std::invalid_argument&) { SetLastError(ERROR_INVALID_PARAMETER); return error(L"Invalid proxy port"); }
     }
     DWORD ownerPid = wcstoul(get(L"OwnerPid", L"0").c_str(), nullptr, 10);
     HANDLE owner = ownerPid ? OpenProcess(SYNCHRONIZE, FALSE, ownerPid) : nullptr;
@@ -194,6 +204,10 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
     HANDLE stop = joining ? OpenEventW(SYNCHRONIZE, FALSE, (name + L".stop").c_str()) : CreateEventW(security, TRUE, FALSE, (name + L".stop").c_str());
     if (!ready || !stop || (joining && WaitForSingleObject(ready, 0) != WAIT_OBJECT_0)) return error(L"Session is not ready");
     auto requestStop = [&]() { if (!joining) SetEvent(stop); };
+#ifdef REGION_VERIFY_SOCKET_GUARD
+    JobGuard guard(RegisterSocketGuard);
+    if (!localeOnly && !joining && !guard.start(sessionJob)) return error(L"Cannot monitor process group");
+#endif
     HANDLE engine = nullptr;
     if (!localeOnly && !joining) {
         engine = requestNetwork(ready, stop);
@@ -275,7 +289,21 @@ static int run(bool localeOnly, bool joining = false, bool inject = true) {
         if (engine && WaitForSingleObject(engine, 0) == WAIT_OBJECT_0) { TerminateJobObject(sessionJob, 1); break; }
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting = {};
         if (!QueryInformationJobObject(sessionJob, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr) || !accounting.ActiveProcesses) break;
-        if (WaitForSingleObject(stop, 100) == WAIT_OBJECT_0) { TerminateJobObject(sessionJob, 0); break; }
+        DWORD wait = 100;
+#ifdef REGION_VERIFY_SOCKET_GUARD
+        if (!localeOnly) {
+            if (!guard.pump(wait)) {
+                fwprintf(stderr, L"[network] group registration error %lu, checking live members again\n", GetLastError());
+                Sleep(50);
+                if (guard.reconcile()) continue;
+                fwprintf(stderr, L"[network] job protection failed, stopping session (Windows error %lu)\n", GetLastError());
+                requestStop();
+                break;
+            }
+            wait = 0;
+        }
+#endif
+        if (WaitForSingleObject(stop, wait) == WAIT_OBJECT_0) { TerminateJobObject(sessionJob, 0); break; }
     }
     if (GetExitCodeProcess(pi.hProcess, &rootExit)) {
         wprintf(L"[launch] target PID=%lu status=0x%08lX\n", pi.dwProcessId, rootExit);

@@ -131,8 +131,8 @@ def main():
     cfg.write_text(f'[session]\nJob=Local\\RegionLauncher.{uuid.uuid4().hex}\nApplication={sys.executable}\nArguments={subprocess.list2cmdline(command[1:])}\nProxyHost=127.0.0.1\nProxyPort=17890\nDnsAddress=127.0.0.153\n', encoding='utf-16')
     p = subprocess.run([str(BIN/'RegionSession.exe'), '--run', str(cfg)], capture_output=True, text=True, timeout=40, env=env)
     (OUT/'inside.log').write_text(p.stdout+p.stderr, encoding='utf8')
-    assert p.returncode == 0 and p.stdout.startswith('STARTED PID='), p
-    inside = json.loads(p.stdout.split('\n', 1)[1])
+    assert p.returncode == 0 and 'STARTED PID=' in p.stdout, p
+    inside = json.loads(next(line for line in p.stdout.splitlines() if line.startswith('[{')))
     after = outside()
     evidence = {'before': before, 'inside': inside, 'after': after}
     (OUT/'results.json').write_text(json.dumps(evidence, indent=2), encoding='utf8')
@@ -140,8 +140,10 @@ def main():
     for process in inside:
         assert not process['auto'] and not process['proxy'] and not process['pac'], process
         assert process['default'] == 1 and all(v == 1 for v in process['sessions'].values()), process
-        assert not process['environment'], process
-    print('PASS: parent/child WinHTTP and WinINet defaults use packet routing; inherited proxy variables removed; outside defaults unchanged')
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'):
+            assert process['environment'][name] == 'http://127.0.0.1:17890', process
+        assert '127.0.0.1' in process['environment']['NO_PROXY'].split(',')
+    print('PASS: parent/child WinHTTP and WinINet defaults use packet routing; session proxy variables isolated; outside defaults unchanged')
 
 
 if __name__ == '__main__':
