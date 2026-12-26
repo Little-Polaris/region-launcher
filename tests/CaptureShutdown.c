@@ -4,12 +4,22 @@
 
 static HANDLE recv_entered, shutdown_recv;
 static LONG received, sent, failed_sends, closed;
-static BOOL send_disabled;
+static BOOL send_disabled, pool_stopped;
+
+static void test_relay_pool_stop(void)
+{
+    if (closed || send_disabled) ExitProcess(25);
+    relay_pool_stop();
+    pool_stopped = TRUE;
+}
 static const UINT packet_count = 3;
 static unsigned char expected[40];
 
-static BOOL test_recv(HANDLE handle, PVOID packet, UINT size, UINT *length, WINDIVERT_ADDRESS *addr)
+static BOOL test_recv_ex(HANDLE handle, PVOID packet, UINT size, UINT *length, UINT64 flags,
+                         WINDIVERT_ADDRESS *addr, UINT *addr_bytes, LPOVERLAPPED overlapped)
 {
+    if (*addr_bytes < sizeof(*addr)) ExitProcess(19);
+    *addr_bytes = sizeof(*addr);
     SetEvent(recv_entered);
     if (WaitForSingleObject(shutdown_recv, 5000) != WAIT_OBJECT_0) ExitProcess(20);
     if (received >= (LONG)packet_count) { SetLastError(ERROR_NO_DATA); return FALSE; }
@@ -31,13 +41,15 @@ static BOOL test_send(HANDLE handle, const VOID *packet, UINT length, UINT *writ
 }
 static BOOL test_shutdown(HANDLE handle, WINDIVERT_SHUTDOWN how)
 {
+    if (!pool_stopped) ExitProcess(26);  // Never close capture ahead of the TCP relay sockets.
     if (how & WINDIVERT_SHUTDOWN_SEND) send_disabled = TRUE;
     if (how & WINDIVERT_SHUTDOWN_RECV) SetEvent(shutdown_recv);
     return TRUE;
 }
 static BOOL test_close(HANDLE handle) { InterlockedExchange(&closed, 1); return TRUE; }
 
-#define WinDivertRecv test_recv
+#define relay_pool_stop test_relay_pool_stop
+#define WinDivertRecvEx test_recv_ex
 #define WinDivertSend test_send
 #define WinDivertShutdown test_shutdown
 #define WinDivertClose test_close
@@ -69,7 +81,7 @@ int main(int argc, char **argv)
     printf("queued=%u received=%ld sent=%ld failed_sends=%ld closed=%ld\n",
            packet_count,received,sent,failed_sends,closed);
     CloseHandle(recv_entered); CloseHandle(shutdown_recv); WSACleanup();
-    if (sent != (LONG)packet_count || failed_sends || !closed) return 1;
+    if (sent != (LONG)packet_count || failed_sends || !closed || !pool_stopped) return 1;
     puts("PASS: outside queued packets forwarded unchanged before capture handle closes");
     return 0;
 }

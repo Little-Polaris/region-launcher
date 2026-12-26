@@ -144,12 +144,6 @@ sealed class DedicatedProxy : IDisposable
             if (ReclaimOrphanedEngines()) requestedPorts.WaitForRelease(log);
             requestedPorts.RequireAvailable(log);
             var runtime = JsonNode.Parse(File.ReadAllText(config))!.AsObject();
-            // System-activated children can hand the transparent TCP relay a
-            // system-resolved IP. Use the TLS server name when no domain was supplied.
-            runtime["sniffer"] = JsonNode.Parse("""
-                {"enable":true,"parse-pure-ip":true,"force-dns-mapping":false,
-                 "override-destination":true,"sniff":{"TLS":{"ports":[443,8443]}}}
-                """);
             ProxyConfiguration.PrepareRuntime(runtime);
             runtimeExit = new ProxyRuntimeExit(runtime, Path.GetDirectoryName(config)!);
             runtimeExit.WriteNode(selectedNode);

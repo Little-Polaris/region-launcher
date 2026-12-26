@@ -100,14 +100,17 @@ static NetworkReply registerSocketGuard(DWORD pid, bool discovered) {
     static auto open = driver ? reinterpret_cast<decltype(&WinDivertOpen)>(GetProcAddress(driver, "WinDivertOpen")) : nullptr;
     if (!open) { CloseHandle(process); reply.error = ERROR_PROC_NOT_FOUND; return reply; }
     std::string rule = "event == CONNECT and processId == " + std::to_string(pid) +
-        " and remoteAddr != 0:0:0:0:0:0:0:1 and (remoteAddr < 127.0.0.0 or remoteAddr > 127.255.255.255)"
+        " and (remoteAddr < 127.0.0.0 or remoteAddr > 127.255.255.255)"
         " and (remotePort == 53 or ((remoteAddr < 10.0.0.0 or remoteAddr > 10.255.255.255)"
         " and (remoteAddr < 172.16.0.0 or remoteAddr > 172.31.255.255)"
         " and (remoteAddr < 192.168.0.0 or remoteAddr > 192.168.255.255)"
         " and (remoteAddr < 169.254.0.0 or remoteAddr > 169.254.255.255)))";
-    // Keep ordinary registrations fully blocked. Only a job-discovered
-    // process can use the worker's transparent IPv4 TCP relay.
-    if (discovered) rule += " and (protocol != 6 or ipv6 or remotePort == 53)";
+    // SOCKET events carry addresses but no IP header, so 'ipv6' never
+    // matches here. Only an IPv4 address (represented as ::ffff:a.b.c.d)
+    // can use the transparent TCP relay. Deny every native IPv6 connect,
+    // including ::1, immediately so dual-stack clients can retry IPv4.
+    if (discovered) rule += " and (protocol != 6 or remotePort == 53"
+        " or remoteAddr < 0.0.0.0 or remoteAddr > 255.255.255.255)";
     HANDLE filter = open(rule.c_str(), WINDIVERT_LAYER_SOCKET, 0, WINDIVERT_FLAG_DROP | WINDIVERT_FLAG_RECV_ONLY);
     if (filter == INVALID_HANDLE_VALUE) {
         reply.error = GetLastError(); CloseHandle(process); return reply;

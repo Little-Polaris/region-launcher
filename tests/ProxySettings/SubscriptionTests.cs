@@ -78,12 +78,18 @@ static class SubscriptionTests
             }
             exit.WriteNode(null);
             await ProxyConfiguration.ValidateAndSave(runtime, Path.Combine(folder, "switchable-auto.json"), engine, false);
-            Assert(JsonNode.DeepEquals(runtime["rules"], new JsonArray("MATCH,RegionExit", "MATCH,REJECT")), "Hot switch changed the protected route");
+            Assert(JsonNode.DeepEquals(runtime["rules"], new JsonArray("IP-CIDR6,::/0,REJECT,no-resolve", "MATCH,RegionExit", "MATCH,REJECT")), "Hot switch changed the protected route");
             Assert(runtime["dns"]!["nameserver"]!.AsArray().Count == resolvers.Length, "Hot switch removed DNS redundancy");
         }
         var fixedRuntime = (JsonObject)protectedConfig.DeepClone();
         ProxyConfiguration.PrepareRuntime(fixedRuntime);
         Assert(fixedRuntime["dns"]!["nameserver"]!.AsArray().Count == 1, "Fixed-node configuration changed");
+        Assert(JsonNode.DeepEquals(fixedRuntime["rules"], new JsonArray("IP-CIDR6,::/0,REJECT,no-resolve", "MATCH,RegionExit")),
+            "Fixed-node routing failed to reject IPv6 literals");
+        foreach (var config in new[] { runtime, fixedRuntime })
+            Assert(JsonNode.DeepEquals(config["sniffer"]!["skip-dst-address"], new JsonArray("::/0")) &&
+                JsonNode.DeepEquals(config["sniffer"]!["sniff"]!["TLS"]!["ports"], new JsonArray(443, 8443)),
+                "TLS sniffing must preserve IPv6 rejection and IPv4 hostname recovery");
         var savedGroup = ProxyConfiguration.ReadNode(File.ReadAllText(groupPath), out int port);
         Assert(port == 17911 && JsonNode.DeepEquals(failover, ProxyConfiguration.Build(savedGroup, port)), "Group round-trip or local port changed");
         Assert(failover["proxies"]![0]!["server"]!.GetValue<string>() == "192.0.2.2", "Import order lost");

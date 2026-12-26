@@ -8,6 +8,8 @@ import struct
 import subprocess
 import sys
 import threading
+
+from broker_fixture import run_broker
 from test_connect_broker import exact
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,8 +49,7 @@ def main():
     worker = threading.Thread(target=serve); worker.start()
     results = {}
     def run(label, binary, args, port=None):
-        p = subprocess.run([str(ROOT/'build/ConnectHarness.exe'), str(ROOT/'build/service-bin/RegionHook.dll'),
-                            str(binary), args, str(port or listener.getsockname()[1])], capture_output=True, timeout=35)
+        p = run_broker(binary, args, port or listener.getsockname()[1], timeout=35)
         output = (p.stdout+p.stderr).decode('utf8', errors='replace'); (OUT/(label+'.log')).write_text(output, encoding='utf8')
         assert p.returncode == 0, (label, p.returncode, output)
         results[label] = True

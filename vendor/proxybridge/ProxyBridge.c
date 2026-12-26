@@ -1510,6 +1510,45 @@ PROXYBRIDGE_API BOOL ProxyBridge_Stop(void)
 
     running = FALSE;
 
+    // Keep capture live while accepted sockets and pending SOCKS handshakes
+    // close. Their peer addresses are synthetic; letting a FIN or RST escape
+    // after capture shutdown would send it to the original remote address.
+    if (proxy_thread != NULL)
+    {
+        WaitForSingleObject(proxy_thread, 8000);  // generous: a thread outliving Stop would run code from an unloaded DLL
+        CloseHandle(proxy_thread);
+        proxy_thread = NULL;
+    }
+
+    if (cleanup_thread != NULL)
+    {
+        WaitForSingleObject(cleanup_thread, 8000);  // generous: a thread outliving Stop would run code from an unloaded DLL
+        CloseHandle(cleanup_thread);
+        cleanup_thread = NULL;
+    }
+
+    if (udp_relay_thread != NULL)
+    {
+        WaitForSingleObject(udp_relay_thread, 8000);  // generous: a thread outliving Stop would run code from an unloaded DLL
+        CloseHandle(udp_relay_thread);
+        udp_relay_thread = NULL;
+    }
+
+    // Handshake threads (connect to the proxy + SOCKS/HTTP negotiation) can still be mid-flight.
+    for (int i = 0; i < 700 && g_handler_threads > 0; i++) Sleep(50);    // up to 35 s
+    if (g_handler_threads > 0) log_message("Stop: %ld connection thread(s) still running", (long)g_handler_threads);
+
+    if (g_fw_thread != NULL)
+    {
+        WaitForSingleObject(g_fw_thread, 20000);   // netsh calls are bounded (8 s + 15 s)
+        CloseHandle(g_fw_thread);
+        g_fw_thread = NULL;
+    }
+
+    // Close every live relay and stop the pool's worker threads (the accept loop has ended,
+    // so no new relays arrive). Must finish before the engine can be unloaded.
+    relay_pool_stop();
+
     if (windivert_handle != INVALID_HANDLE_VALUE)
     {
         // Closing or disabling SEND here loses outside packets held by the worker.
@@ -1546,42 +1585,6 @@ PROXYBRIDGE_API BOOL ProxyBridge_Stop(void)
         windivert_handle = INVALID_HANDLE_VALUE;
     }
     sockmap_stop();
-
-    if (proxy_thread != NULL)
-    {
-        WaitForSingleObject(proxy_thread, 8000);  // generous: a thread outliving Stop would run code from an unloaded DLL
-        CloseHandle(proxy_thread);
-        proxy_thread = NULL;
-    }
-
-    if (cleanup_thread != NULL)
-    {
-        WaitForSingleObject(cleanup_thread, 8000);  // generous: a thread outliving Stop would run code from an unloaded DLL
-        CloseHandle(cleanup_thread);
-        cleanup_thread = NULL;
-    }
-
-    if (udp_relay_thread != NULL)
-    {
-        WaitForSingleObject(udp_relay_thread, 8000);  // generous: a thread outliving Stop would run code from an unloaded DLL
-        CloseHandle(udp_relay_thread);
-        udp_relay_thread = NULL;
-    }
-
-    // Handshake threads (connect to the proxy + SOCKS/HTTP negotiation) can still be mid-flight.
-    for (int i = 0; i < 700 && g_handler_threads > 0; i++) Sleep(50);    // up to 35 s
-    if (g_handler_threads > 0) log_message("Stop: %ld connection thread(s) still running", (long)g_handler_threads);
-
-    if (g_fw_thread != NULL)
-    {
-        WaitForSingleObject(g_fw_thread, 20000);   // netsh calls are bounded (8 s + 15 s)
-        CloseHandle(g_fw_thread);
-        g_fw_thread = NULL;
-    }
-
-    // Close every live relay and stop the pool's worker threads (the accept loop has ended,
-    // so no new relays arrive). Must finish before the engine can be unloaded.
-    relay_pool_stop();
 
     AcquireSRWLockExclusive(&lock);
     for (int i = 0; i < CONNECTION_HASH_SIZE; i++)

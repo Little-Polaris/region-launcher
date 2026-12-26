@@ -1,7 +1,10 @@
 """Socket semantics tested through the injected native runtime, no proxy API."""
 from concurrent.futures import ThreadPoolExecutor
+import os
 import socket
 import sys
+
+from test_ipv6_guard import verify
 
 
 def exchange(mapped=False, bound=False):
@@ -25,27 +28,10 @@ def exchange(mapped=False, bound=False):
         assert response == b'broker-ok', response
 
 
-def ipv6_loopback():
-    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-        with socket.socket(socket.AF_INET6, kind) as server, socket.socket(socket.AF_INET6, kind) as client:
-            server.bind(('::1', 0))
-            server.settimeout(3)
-            client.settimeout(3)
-            if kind == socket.SOCK_STREAM:
-                server.listen()
-            client.connect(server.getsockname())
-            client.sendall(b'local')
-            if kind == socket.SOCK_STREAM:
-                with server.accept()[0] as peer:
-                    assert peer.makefile('rb').read(5) == b'local'
-            else:
-                assert server.recv(16) == b'local'
-
-
 if __name__ == '__main__':
     if sys.argv[1:] == ['--loopback']:
-        ipv6_loopback()
-        print('TCP_UDP_IPV6_LOOPBACK_OK')
+        verify(bool(os.getenv('REGION_LAUNCHER_NETWORK')))
+        print('TCP_UDP_LOOPBACK_POLICY_OK')
         sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == '--failure':
         with socket.socket() as stream:
@@ -59,7 +45,7 @@ if __name__ == '__main__':
                 pass
         print('FAIL_CLOSED')
     else:
-        ipv6_loopback()
+        verify(True)
         with ThreadPoolExecutor(max_workers=16) as pool:
             list(pool.map(exchange, [False, True] * 24))
         exchange(bound=True)

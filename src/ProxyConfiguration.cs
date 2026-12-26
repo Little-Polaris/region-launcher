@@ -70,6 +70,14 @@ static class ProxyConfiguration
     internal static void PrepareRuntime(JsonObject validatedConfig)
     {
         validatedConfig["log-level"] = "info";
+        // A local proxy client can supply an IPv6 literal over IPv4. Reject it
+        // before the selected exit and keep TLS sniffing from replacing it with
+        // a hostname. IPv4 relay targets still need SNI for system-resolved IPs.
+        validatedConfig["rules"]!.AsArray().Insert(0, "IP-CIDR6,::/0,REJECT,no-resolve");
+        validatedConfig["sniffer"] = JsonNode.Parse("""
+            {"enable":true,"parse-pure-ip":true,"force-dns-mapping":false,
+             "skip-dst-address":["::/0"],"override-destination":true,"sniff":{"TLS":{"ports":[443,8443]}}}
+            """);
         validatedConfig["dns"]!["proxy-server-nameserver"] = EndpointResolvers();
         if (validatedConfig["proxy-groups"] is JsonArray)
             validatedConfig["dns"]!["nameserver"]!.AsArray().Add("https://8.8.8.8/dns-query#RegionExit");

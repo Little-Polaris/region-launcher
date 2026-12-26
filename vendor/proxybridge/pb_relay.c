@@ -726,7 +726,7 @@ static DWORD WINAPI connection_handler_impl(LPVOID arg)
     if (connect(socks_sock, (struct sockaddr *)&socks_addr, sizeof(socks_addr)) == SOCKET_ERROR)
     {
         log_message("[RELAY] Failed to connect to proxy %s:%d (%d)", proxy->host, proxy->port, WSAGetLastError());
-        closesocket(client_sock);
+        reset_close(client_sock);
         closesocket(socks_sock);
         return 0;
     }

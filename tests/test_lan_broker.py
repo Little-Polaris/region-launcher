@@ -10,6 +10,8 @@ import subprocess
 import sys
 import threading
 
+from broker_fixture import run_broker
+
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT/'build/service-bin'
 OUT = ROOT/'build/test-results/lan'
@@ -44,9 +46,7 @@ with ExitStack() as stack:
     unavailable = stack.enter_context(socket.socket()); unavailable.bind(('127.0.0.1',0))
     env = dict(os.environ, REGION_LAUNCHER_DNS_ADDRESS='127.0.0.154')
     def run(label, binary, args):
-        p = subprocess.run([str(ROOT/'build/ConnectHarness.exe'), str(BIN/'RegionHook.dll'), str(binary),
-                            subprocess.list2cmdline(args), str(unavailable.getsockname()[1])],
-                           capture_output=True, timeout=35, env=env)
+        p = run_broker(binary, subprocess.list2cmdline(args), unavailable.getsockname()[1], timeout=35, env=env)
         output = (p.stdout+p.stderr).decode('utf8', errors='replace')
         (OUT/(label+'.log')).write_text(output, encoding='utf8')
         assert p.returncode == 0, (label, output)
@@ -67,9 +67,7 @@ with ExitStack() as stack:
             output = run(f'{bits}-dns-{mode[2:]}', binary, [mode,host,'53'])
             assert 'NETWORK=private-dns' in output and 'PROXY DNS 127.0.0.154:53' in output and 'DIRECT LAN' not in output, output
             no_dns = env.copy(); no_dns.pop('REGION_LAUNCHER_DNS_ADDRESS', None)
-            p = subprocess.run([str(ROOT/'build/ConnectHarness.exe'),str(BIN/'RegionHook.dll'),str(binary),
-                                f'{mode} {host} 53',str(unavailable.getsockname()[1])],
-                               capture_output=True,timeout=20,env=no_dns)
+            p = run_broker(binary, f'{mode} {host} 53', unavailable.getsockname()[1], timeout=20, env=no_dns)
             output = (p.stdout+p.stderr).decode('utf8',errors='replace')
             (OUT/f'{bits}-no-resolver-{mode[2:]}.log').write_text(output,encoding='utf8')
             assert p.returncode != 0 and 'FAILED SOCKS5' in output and 'DIRECT LAN' not in output, output

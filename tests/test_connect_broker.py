@@ -9,6 +9,8 @@ import subprocess
 import sys
 import threading
 
+from broker_fixture import run_broker
+
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'build/service-bin'
 OUT = ROOT / 'build/test-results/connect-broker'
@@ -62,16 +64,14 @@ def main():
     results = []
     try:
         for mode in ('--network', '--wsaconnect', '--nonblocking', '--connectex', '--spawn-network'):
-            p = subprocess.run([str(ROOT/'build/ConnectHarness.exe'), str(BIN/'RegionHook.dll'), str(app),
-                                mode+' 203.0.113.42 443', str(listener.getsockname()[1])], capture_output=True, timeout=25)
+            p = run_broker(app, mode+' 203.0.113.42 443', listener.getsockname()[1], timeout=25)
             output = (p.stdout+p.stderr).decode('utf-8', errors='replace')
             (OUT/(mode[2:]+'.log')).write_text(output, encoding='utf-8')
             results.append({'mode': mode, 'exit': p.returncode, 'ok': 'NETWORK=broker-ok' in output})
             assert p.returncode == 0 and results[-1]['ok'], (results[-1], output)
         assert len(requests) == 5 and not errors, (requests, errors)
         command = subprocess.list2cmdline([str(ROOT/'tests/broker_socket_client.py')])
-        p = subprocess.run([str(ROOT/'build/ConnectHarness.exe'), str(BIN/'RegionHook.dll'), sys.executable,
-                            command, str(listener.getsockname()[1])], capture_output=True, timeout=35)
+        p = run_broker(sys.executable, command, listener.getsockname()[1], timeout=35)
         output = (p.stdout+p.stderr).decode('utf-8', errors='replace')
         (OUT/'socket-semantics.log').write_text(output, encoding='utf-8')
         assert p.returncode == 0 and 'SOCKET_SEMANTICS_OK' in output, output
@@ -81,8 +81,7 @@ def main():
         closed_port = closed.getsockname()[1]  # Bound but deliberately not listening.
         try:
             command = subprocess.list2cmdline([str(ROOT/'tests/broker_socket_client.py'), '--failure', '203.0.113.42', '443'])
-            p = subprocess.run([str(ROOT/'build/ConnectHarness.exe'), str(BIN/'RegionHook.dll'), sys.executable,
-                                command, str(closed_port)], capture_output=True, timeout=20)
+            p = run_broker(sys.executable, command, closed_port, timeout=20)
             output = (p.stdout+p.stderr).decode('utf-8', errors='replace')
             (OUT/'fail-closed.log').write_text(output, encoding='utf-8')
             assert p.returncode == 0 and 'FAIL_CLOSED' in output, output
