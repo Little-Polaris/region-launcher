@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 string folder = Path.GetFullPath(args[0]); Directory.CreateDirectory(folder);
+CodexArtifactRepairTests.Run(folder);
 string path = Path.Combine(folder, "applications.json");
 if (File.Exists(path)) File.Delete(path);
 foreach (var (target, command, interactive) in new[] {

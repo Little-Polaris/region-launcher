@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 
 static class ChatGptInstance
 {
-    const string Family = "OpenAI.Codex_2p2nqsd0c76g0";
+    const string Family = CodexArtifactRepair.Family;
 
     internal static Version? PackageVersion(string image)
     {

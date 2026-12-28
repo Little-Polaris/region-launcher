@@ -724,6 +724,7 @@ sealed class Launcher : Form
             var browserPlan = LinkBrowser.Prepare(data, currentJob!, settings, applicationList!);
             File.AppendAllText(config, browserPlan.Ini, Encoding.Unicode);
             Append(browserPlan.Executable == "" ? "未找到 Chrome / Edge；环境内打开网页将提示失败，请安装浏览器后重试。" : "授权链接使用环境内浏览器：" + Path.GetFileName(browserPlan.Executable) + (browserPlan.Profile == "" ? "；临时无痕资料。" : "；优先使用软件列表的独立资料。"));
+            if (packageVersion != null) CodexArtifactRepair.BeforeLaunch(Append);
             var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "RegionSession.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             psi.ArgumentList.Add(join ? "--join" : "--run"); psi.ArgumentList.Add(config);
             var candidate = new Process { StartInfo = psi };
