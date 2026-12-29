@@ -404,6 +404,8 @@ void add_logged_connection(DWORD pid, UINT32 dest_ip, UINT16 dest_port, RuleActi
 BOOL connection_log_wanted(DWORD pid, UINT32 dest_key, UINT16 dest_port, UINT16 src_port, BOOL is_udp, RuleAction action);
 void clear_logged_connections(void);
 
+BOOL relay_tls_hostname(SOCKET client, char out[256]);
+
 // ---- pb_relay.c ----
 DWORD WINAPI udp_relay_server(LPVOID arg);
 DWORD WINAPI local_proxy_server(LPVOID arg);

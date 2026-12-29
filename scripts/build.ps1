@@ -1,4 +1,4 @@
-param([string]$BinDirectory = '', [switch]$SocketGuard)
+param([string]$BinDirectory = '', [switch]$SocketGuard, [switch]$RelayTests)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $build = Join-Path $root 'build'
@@ -54,7 +54,12 @@ try {
     if ($LASTEXITCODE) { throw 'Detours library failed' }
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',"/I$detours",(Join-Path $root 'src/RegionHook.cpp'),(Join-Path $root 'src/UnifiedDns.cpp'),(Join-Path $root 'src/SystemProxy.cpp'),(Join-Path $root 'src/SystemProxyWinInet.cpp'),(Join-Path $root 'src/ConnectHooks.cpp'),(Join-Path $root 'src/DatagramHooks.cpp'),'/LD','/link','detours.lib','advapi32.lib','dnsapi.lib','ws2_32.lib','iphlpapi.lib','winhttp.lib','wininet.lib','shell32.lib','user32.lib',"/DEF:$(Join-Path $root 'src/RegionHook.def')",'/DYNAMICBASE','/NXCOMPAT',"/OUT:$bin/RegionHook.dll")
     $sources = Get-ChildItem -LiteralPath $pb -Filter '*.c' | ForEach-Object FullName
-    RunCompiler (@('/nologo','/O2','/MT','/utf-8','/DPROXYBRIDGE_EXPORTS','/D_CRT_SECURE_NO_WARNINGS','/D_WINSOCK_DEPRECATED_NO_WARNINGS',"/I$wd/include") + $sources + @('/LD','/link',"/LIBPATH:$wd/x64",'WinDivert.lib','ws2_32.lib','iphlpapi.lib','advapi32.lib','/DYNAMICBASE','/NXCOMPAT',"/OUT:$bin/ProxyBridgeCore.dll"))
+    $bridgeArgs = @('/nologo','/O2','/MT','/utf-8','/DPROXYBRIDGE_EXPORTS','/D_CRT_SECURE_NO_WARNINGS','/D_WINSOCK_DEPRECATED_NO_WARNINGS',"/I$wd/include") + $sources
+    $bridgeLink = @('/link',"/LIBPATH:$wd/x64",'WinDivert.lib','ws2_32.lib','iphlpapi.lib','advapi32.lib','/DYNAMICBASE','/NXCOMPAT')
+    RunCompiler ($bridgeArgs + '/LD' + $bridgeLink + "/OUT:$bin/ProxyBridgeCore.dll")
+    if ($RelayTests) {
+        RunCompiler ($bridgeArgs + "$root/tests/RelayTls.c" + $bridgeLink + "/OUT:$bin/RelayTls.exe")
+    }
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',"/I$detours", "/I$pb",(Join-Path $root 'src/Session.cpp'),(Join-Path $root 'src/ConnectBroker.cpp'),'/link','detours.lib','shell32.lib','ws2_32.lib','iphlpapi.lib','advapi32.lib','/DYNAMICBASE','/NXCOMPAT',"/OUT:$bin/RegionSession.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',"/I$pb",(Join-Path $root 'src/NetworkService.cpp'),'/link','advapi32.lib','ws2_32.lib','/DYNAMICBASE','/NXCOMPAT',"/OUT:$bin/RegionNetworkService.exe")
     RunCompiler @('/nologo','/O2','/MT','/EHsc','/std:c++17','/utf-8',(Join-Path $root 'tests/Probe.cpp'),'/link','ws2_32.lib','advapi32.lib','/DYNAMICBASE','/NXCOMPAT',"/OUT:$bin/RegionProbe.exe")

@@ -735,8 +735,7 @@ static DWORD WINAPI connection_handler_impl(LPVOID arg)
     {
         int rc;
         char cached_domain[256];
-        // Per-config: only hand the hostname to the proxy (socks5h) when this config
-        // opts in; otherwise send the locally-resolved IP (socks5).
+        // Never reinterpret a native IPv6 destination as a domain.
         if (is_ipv6)
         {
             if (proxy->send_domain_to_proxy && dns_cache_lookup_v6(dest_ip6, cached_domain, sizeof(cached_domain)))
@@ -746,7 +745,12 @@ static DWORD WINAPI connection_handler_impl(LPVOID arg)
         }
         else
         {
-            if (proxy->send_domain_to_proxy && dns_cache_lookup(dest_ip, cached_domain, sizeof(cached_domain)))
+            // Broker-created children can inherit the job without the DNS hook.
+            // A system-cached IP is unreliable. Supply this connection's own TLS
+            // name before SOCKS CONNECT, independent of Mihomo's per-IP skip list.
+            BOOL tls_name = private_dns_ip && (dest_port == 443 || dest_port == 8443) &&
+                relay_tls_hostname(client_sock, cached_domain);
+            if (tls_name || (proxy->send_domain_to_proxy && dns_cache_lookup(dest_ip, cached_domain, sizeof(cached_domain))))
                 rc = socks5_connect_domain(socks_sock, cached_domain, dest_port, proxy);
             else
                 rc = socks5_connect(socks_sock, dest_ip, dest_port, proxy);
