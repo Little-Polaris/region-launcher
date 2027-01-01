@@ -35,7 +35,7 @@ sealed class SubscriptionDialog : Form
         for (int i = 0; i < 6; i++) grid.RowStyles.Add(new(SizeType.AutoSize));
         grid.RowStyles.Add(new(SizeType.Percent, 100)); grid.RowStyles.Add(new(SizeType.AutoSize));
         grid.Controls.Add(new AntdUI.Alert { TextTitle = "选择已有订阅，或选「＋ 新增订阅」后填写链接",
-            Text = live ? "选择固定节点将切换本次运行的出口，旧连接会断开，启动配置保持不变。" : "获取成功即保存该订阅；选择节点或组后，还需要在代理配置中校验并保存。",
+            Text = live ? "切换后旧连接会断开，下次启动将继续使用所选节点。" : "获取成功即保存该订阅；选择节点或组后，还需要在代理配置中校验并保存。",
             Icon = AntdUI.TType.Info, Radius = 8, Dock = DockStyle.Fill, Height = LogicalToDeviceUnits(66), Margin = new(3, 0, 3, 8) }, 0, 0);
         var sourceBar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
         sourceBar.ColumnStyles.Add(new(SizeType.Percent, 100));

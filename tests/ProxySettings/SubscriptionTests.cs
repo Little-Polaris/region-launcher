@@ -219,11 +219,31 @@ static class SubscriptionTests
         using var picker = new ProxySwitchDialog(configPath, nodes.Nodes[1].Node);
         var pickerSources = Field<AntdUI.Select>(picker, "sources");
         var pickerChoices = Field<ListBox>(picker, "choices");
-        Assert(pickerSources.Items.Count == 3 && pickerChoices.Items.Count == 3, "Live switch did not load fixed nodes from chosen source");
+        Assert(pickerSources.Items.Count == 3 && pickerChoices.Items.Count == 2, "Live switch did not load fixed nodes from chosen source");
         Assert(picker.SelectedNode?["name"]?.GetValue<string>() == "JP second", "Picker did not select the active node");
         Assert(!Field<AntdUI.Button>(picker, "apply").Enabled, "Already active node can be selected again");
-        pickerSources.SelectedIndex = 1; pickerChoices.SelectedIndex = 1;
-        Assert(pickerChoices.Items.Count == 3 && picker.SelectedNode?["name"]?.GetValue<string>() == "US first", "Live switch mixed subscription sources");
+        pickerSources.SelectedIndex = 1; pickerChoices.SelectedIndex = 0;
+        Assert(picker.SelectedSource != null && pickerChoices.Items.Count == 2 && picker.SelectedNode?["name"]?.GetValue<string>() == "US first", "Live switch mixed subscription sources");
+        var persistedProfile = JsonNode.Parse(File.ReadAllText(configPath))!.AsObject();
+        ProxyConfiguration.SetSelection(persistedProfile, picker.SelectedNode, picker.SelectedSource);
+        File.WriteAllText(configPath, persistedProfile.ToJsonString());
+        using (var restored = new ProxySwitchDialog(configPath))
+        {
+            var rowsAfterRestart = Field<ListBox>(restored, "choices");
+            Assert(restored.SelectedSource == picker.SelectedSource && rowsAfterRestart.Items.Count == 1 &&
+                restored.SelectedName.Contains("US first") && !Field<AntdUI.Button>(restored, "apply").Enabled,
+                "Restart must preselect the saved subscription and show its current node only once");
+        }
+        var autoProfile = (JsonObject)missingOptions.DeepClone();
+        ProxyConfiguration.SetSelection(autoProfile, nodes.Nodes[1].Node, null);
+        File.WriteAllText(configPath, autoProfile.ToJsonString());
+        using (var autoPicker = new ProxySwitchDialog(configPath))
+        {
+            var entries = Field<ListBox>(autoPicker, "choices").Items.Cast<ProxySwitchDialog.Choice>().ToArray();
+            Assert(entries.Count(entry => entry.Node == null) == 1 && autoPicker.SelectedNode != null &&
+                autoPicker.SelectedSource == null, "Manual override must keep the automatic group available");
+        }
+        File.WriteAllText(configPath, persistedProfile.ToJsonString());
         using var live = new SubscriptionDialog(folder, live: true);
         var choose = typeof(SubscriptionDialog).GetMethod("Choose", flags)!;
         choose.Invoke(live, null);
@@ -257,7 +277,8 @@ static class SubscriptionTests
         Assert(oldToken.IsCancellationRequested && runs == 2 && !probeToken.IsCancellationRequested &&
             Field<ListBox>(opened, "choices").Items[0] is ProxySwitchDialog.Choice { Pending: true, Measured: false },
             "Stale probe corrupted the new subscription");
-        Field<ListBox>(opened, "choices").SelectedIndex = 0;
+        var rows = Field<ListBox>(opened, "choices");
+        rows.SelectedIndex = rows.Items.Cast<ProxySwitchDialog.Choice>().ToList().FindIndex(x => !x.IsCurrent);
         Assert(Field<AntdUI.Button>(opened, "apply").Enabled, "Automatic test blocked switching");
         opened.Close();
         Assert(probeToken.IsCancellationRequested, "Closing picker did not cancel automatic test");

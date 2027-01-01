@@ -164,7 +164,7 @@ sealed class Launcher : Form
             }
             using var dialog = new ProxySettingsDialog(dedicatedProxy);
             if (dialog.ShowDialog(this) == DialogResult.OK) {
-                dedicatedProxy.Dispose(); activeSource = null; RefreshProxy();
+                dedicatedProxy.Dispose(); RefreshProxy();
                 Append(dedicatedProxy.CleanupComplete ? "独立代理配置已保存；旧内核及端口已清理，下次检测或启动使用新节点。" : "独立代理配置已保存，但旧内核或端口尚未释放；未启动新节点，详情见退出检查日志。");
             }
         };
@@ -464,7 +464,6 @@ sealed class Launcher : Form
             $"{applicationList.Applications.Count} 个程序  ·  {(dedicatedProxy.Configured ? "代理已配置" : "代理未配置")}  ·  {(preparing ? "正在准备…" : session != null ? "环境运行中" : "就绪")}";
     }
 
-    Guid? activeSource;
     async Task SwitchProxyAsync(bool manageSubscriptions = false)
     {
         if (!BeginPreparation(out long operation)) return;
@@ -473,21 +472,19 @@ sealed class Launcher : Form
             if (manageSubscriptions)
             {
                 using var subscriptions = new SubscriptionDialog(Path.GetDirectoryName(dedicatedProxy.ConfigPath)!,
-                    live: true, activeSource: activeSource);
+                    live: true, activeSource: dedicatedProxy.SelectedSource);
                 if (subscriptions.ShowDialog(this) != DialogResult.OK || subscriptions.SelectedNode == null) return;
-                await dedicatedProxy.SwitchNodeAsync(subscriptions.SelectedNode, shutdown.Token);
-                activeSource = subscriptions.SelectedSource;
-                Append("已切换本次运行的订阅节点。");
+                await dedicatedProxy.SwitchNodeAsync(subscriptions.SelectedNode, shutdown.Token, subscriptions.SelectedSource);
+                Append("已切换并保存订阅节点。");
                 return;
             }
             var active = await dedicatedProxy.CurrentNodeAsync(shutdown.Token);
             using var picker = new ProxySwitchDialog(dedicatedProxy.ConfigPath, active,
                 (nodes, progress, token) => NodeLatency.MeasureAsync(dedicatedProxy.EnginePath,
-                    Path.GetDirectoryName(dedicatedProxy.ConfigPath)!, nodes, progress, token), activeSource);
+                    Path.GetDirectoryName(dedicatedProxy.ConfigPath)!, nodes, progress, token), dedicatedProxy.SelectedSource);
             if (picker.ShowDialog(this) != DialogResult.OK) return;
-            await dedicatedProxy.SwitchNodeAsync(picker.SelectedNode, shutdown.Token);
-            activeSource = picker.SelectedSource;
-            Append("已切换本次运行的代理出口：" + picker.SelectedName + "。");
+            await dedicatedProxy.SwitchNodeAsync(picker.SelectedNode, shutdown.Token, picker.SelectedSource);
+            Append("已切换并保存代理出口：" + picker.SelectedName + "。");
         }
         catch (Exception ex)
         {

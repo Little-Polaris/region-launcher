@@ -7,6 +7,36 @@ using System.Text.Json.Nodes;
 // Only the exit is editable. Routing, DNS and listeners belong to the environment.
 static class ProxyConfiguration
 {
+    // Fixed profiles store the new endpoint in proxies[0]. For a fallback profile,
+    // preserve the entire group and remember a manual override alongside it.
+    const string SelectionKey = "region-launcher-selection";
+
+    internal static Guid? SelectedSource(JsonObject config) =>
+        config[SelectionKey]?["source"]?.GetValue<Guid>();
+
+    internal static JsonObject? SelectedNode(JsonObject config)
+    {
+        if (config[SelectionKey] == null) return null;
+        var entry = config[SelectionKey]!.AsObject();
+        var node = config["proxy-groups"] == null ? config["proxies"]![0] : entry["node"];
+        if (node is not JsonObject fixedNode) throw new IOException("保存的节点无效，请重新配置独立代理。");
+        return NormalizeNode(fixedNode, entry["name"]?.GetValue<string>() ?? "RegionExit");
+    }
+
+    internal static void SetSelection(JsonObject config, JsonObject? node, Guid? source)
+    {
+        if (node == null)
+        {
+            config.Remove(SelectionKey);
+            return;
+        }
+        var normalized = NormalizeNode(node, "RegionExit");
+        var entry = new JsonObject { ["source"] = source ?? Guid.Empty, ["name"] = node["name"]?.DeepClone() };
+        if (config["proxy-groups"] == null) config["proxies"]![0] = normalized;
+        else entry["node"] = normalized;
+        config[SelectionKey] = entry;
+    }
+
     const string GroupLabel = "region-launcher-group-name";
     // Only operational fields for a self-contained fallback group, never host routing or provider settings.
     internal static JsonObject FallbackOptions(JsonObject group)
@@ -30,6 +60,9 @@ static class ProxyConfiguration
         string text = File.ReadAllText(path);
         var actual = JsonNode.Parse(text)!.AsObject();
         var expected = Build(ReadNode(text, out int port), port);
+        _ = SelectedNode(actual);
+        _ = SelectedSource(actual);
+        actual.Remove(SelectionKey);
         if (actual.Any(entry => entry.Key.StartsWith("external-controller-", StringComparison.OrdinalIgnoreCase) ||
             entry.Key is "external-ui" or "external-ui-url" or "external-doh-server" or "proxy-providers" or "secret"))
             throw new IOException("控制接口与节点来源由启动器管理，请重新校验并保存配置。");
@@ -69,6 +102,7 @@ static class ProxyConfiguration
 
     internal static void PrepareRuntime(JsonObject validatedConfig)
     {
+        validatedConfig.Remove(SelectionKey);
         validatedConfig["log-level"] = "info";
         // A local proxy client can supply an IPv6 literal over IPv4. Reject it
         // before the selected exit and keep TLS sniffing from replacing it with

@@ -31,7 +31,16 @@ sealed class DedicatedProxy : IDisposable
     public bool HasExitedCore => process is { HasExited: true };
     readonly SemaphoreSlim gate = new(1);
     public bool Configured => File.Exists(config);
-    public bool UsesFailover => selectedNode == null && ProxyConfiguration.IsFailover(ProxyConfiguration.ReadNode(File.ReadAllText(config), out _));
+    JsonObject ReadConfig() => JsonNode.Parse(File.ReadAllText(config))!.AsObject();
+    public Guid? SelectedSource => ProxyConfiguration.SelectedSource(ReadConfig());
+    public bool UsesFailover
+    {
+        get
+        {
+            var saved = ReadConfig();
+            return saved["proxy-groups"] != null && ProxyConfiguration.SelectedNode(saved) == null;
+        }
+    }
     public event Action? UnexpectedExit;
     public int Port { get { using var json = JsonDocument.Parse(File.ReadAllText(config)); return json.RootElement.GetProperty("mixed-port").GetInt32(); } }
     public string DnsAddress {
@@ -65,7 +74,9 @@ sealed class DedicatedProxy : IDisposable
         try
         {
             if (selectedNode != null) return (JsonObject)selectedNode.DeepClone();
-            var saved = ProxyConfiguration.ReadNode(File.ReadAllText(config), out _);
+            string text = File.ReadAllText(config);
+            if (ProxyConfiguration.SelectedNode(JsonNode.Parse(text)!.AsObject()) is { } remembered) return remembered;
+            var saved = ProxyConfiguration.ReadNode(text, out _);
             if (!ProxyConfiguration.IsFailover(saved)) return saved;
             if (process is not { HasExited: false } || runtimeExit == null) return null;
             try {
@@ -78,7 +89,27 @@ sealed class DedicatedProxy : IDisposable
         finally { gate.Release(); }
     }
 
-    public async Task SwitchNodeAsync(JsonObject? node, CancellationToken token)
+    // Called under gate, after the controller has accepted the change. Keep the
+    // fingerprint in sync so the next health check accepts our own atomic write.
+    static string SaveSelection(string path, string expectedHash, JsonObject? node, Guid? source)
+    {
+        var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        ProxyConfiguration.SetSelection(saved, node, source);
+        byte[] data = JsonSerializer.SerializeToUtf8Bytes(saved, ProxyConfiguration.JsonOptions);
+        string nextHash = Convert.ToHexString(SHA256.HashData(data));
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temp, data);
+            if (Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) != expectedHash)
+                throw new IOException("代理配置已在其他位置修改，未覆盖原配置。");
+            File.Replace(temp, path, null);
+            return nextHash;
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    public async Task SwitchNodeAsync(JsonObject? node, CancellationToken token, Guid? source = null)
     {
         if (node != null && ProxyConfiguration.IsFailover(node))
             throw new IOException("请选择一个固定节点，或恢复已配置的自动组。");
@@ -101,17 +132,20 @@ sealed class DedicatedProxy : IDisposable
                     await exit.RefreshNodeAsync(token).ConfigureAwait(false);
                 }
                 await exit.SelectAsync(selection == null, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                fingerprint = SaveSelection(config, fingerprint!, selection, source);
             }
-            catch (Exception) when (!token.IsCancellationRequested)
+            catch
             {
+                using var rollback = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 try
                 {
                     if (selection != null)
                     {
                         exit.WriteNode(selectedNode);
-                        await exit.RefreshNodeAsync(token).ConfigureAwait(false);
+                        await exit.RefreshNodeAsync(rollback.Token).ConfigureAwait(false);
                     }
-                    await exit.SelectAsync(exit.HasAutomatic && selectedNode == null, token).ConfigureAwait(false);
+                    await exit.SelectAsync(exit.HasAutomatic && selectedNode == null, rollback.Token).ConfigureAwait(false);
                 }
                 catch (Exception) { throw new IOException("切换失败，未能确认代理出口是否恢复，请重新选择节点。"); }
                 throw;
@@ -143,7 +177,9 @@ sealed class DedicatedProxy : IDisposable
             var requestedPorts = new ProxyPorts(Port, dnsIp);
             if (ReclaimOrphanedEngines()) requestedPorts.WaitForRelease(log);
             requestedPorts.RequireAvailable(log);
-            var runtime = JsonNode.Parse(File.ReadAllText(config))!.AsObject();
+            var runtime = ReadConfig();
+            selectedNode = ProxyConfiguration.SelectedNode(runtime);
+            if (selectedNode != null) Register(selectedNode);
             ProxyConfiguration.PrepareRuntime(runtime);
             runtimeExit = new ProxyRuntimeExit(runtime, Path.GetDirectoryName(config)!);
             runtimeExit.WriteNode(selectedNode);

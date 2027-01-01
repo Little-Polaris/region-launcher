@@ -34,7 +34,7 @@ sealed class ProxySwitchDialog : Form
     readonly Label status = HomeTheme.Hint("");
     readonly AntdUI.Button apply = HomeTheme.Action("立即切换", AntdUI.TTypeMini.Primary, "SwapOutlined");
     public JsonObject? SelectedNode => (choices.SelectedItem as Choice)?.Node;
-    public Guid? SelectedSource => choices.SelectedIndex > 0 ? (sources.SelectedValue as SavedSubscription)?.Id : null;
+    public Guid? SelectedSource => SelectedNode != null ? (sources.SelectedValue as SavedSubscription)?.Id : null;
     public string SelectedName => (choices.SelectedItem as Choice)?.Name ?? "";
 
     public ProxySwitchDialog(string configPath, JsonObject? active = null,
@@ -66,9 +66,13 @@ sealed class ProxySwitchDialog : Form
         AcceptButton = apply; CancelButton = cancel;
         choices.SelectedIndexChanged += (_, _) => apply.Enabled = choices.SelectedItem is Choice { IsCurrent: false };
 
-        var saved = ProxyConfiguration.ReadNode(File.ReadAllText(configPath), out _);
+        string text = File.ReadAllText(configPath);
+        var saved = ProxyConfiguration.ReadNode(text, out _);
+        var config = JsonNode.Parse(text)!.AsObject();
         bool automatic = ProxyConfiguration.IsFailover(saved);
-        if (active == null && !automatic) active = saved;
+        var manual = ProxyConfiguration.SelectedNode(config);
+        active ??= manual ?? (automatic ? null : saved);
+        activeSource ??= ProxyConfiguration.SelectedSource(config);
         void AddChoice(Choice entry)
         {
             bool current = SameNode(entry.Node, active);
@@ -76,21 +80,19 @@ sealed class ProxySwitchDialog : Form
             bool hasDelay = entry.Node != null && measured.TryGetValue(entry.Node.ToJsonString(), out delay);
             choices.Items.Add(entry with { IsCurrent = current, Measured = hasDelay, DelayMs = delay });
         }
-        var restore = automatic
-            ? new Choice($"恢复自动切换 · {saved["name"]}", null)
-            : new Choice($"恢复启动时的节点 · {saved["type"]}", saved);
         var fromFile = new List<SubscriptionNode>();
         var library = new SubscriptionLibrary(Path.GetDirectoryName(configPath)!);
         bool unreadable = false;
         try { library.Load(); } catch { unreadable = true; }
-        sources.Items.Add("启动配置和临时导入");
+        sources.Items.Add("当前配置和文件导入");
         sources.Items.AddRange(library.Items.Cast<object>().ToArray());
 
         void Populate()
         {
             choices.BeginUpdate();
             choices.Items.Clear();
-            AddChoice(restore);
+            if (automatic && manual != null)
+                AddChoice(new Choice($"切换到自动组 · {saved["name"]}", null));
             try
             {
                 var source = sources.SelectedValue as SavedSubscription;
@@ -102,19 +104,17 @@ sealed class ProxySwitchDialog : Form
                     AddChoice(new Choice(entry.ToString(), entry.Node));
                 if (active != null && !choices.Items.Cast<Choice>().Any(c => c.IsCurrent))
                     AddChoice(new Choice($"当前节点 · {active["name"] ?? active["type"]}", active));
-                status.Text = unreadable ? "订阅缓存无法读取，可以从本地文件临时选择。" :
+                status.Text = unreadable ? "订阅缓存无法读取，可以从本地文件选择。" :
                     "运行中可切换固定节点；要启用其他自动组，请在独立代理配置中保存。";
             }
             catch { status.Text = "该订阅的缓存无法读取，请在订阅管理中重新获取。"; }
             finally {
-                var rows = choices.Items.Cast<Choice>().ToList();
-                int currentRow = rows.FindIndex(1, choice => choice.IsCurrent);
-                choices.SelectedIndex = currentRow >= 0 ? currentRow : rows.FindIndex(choice => choice.IsCurrent);
+                choices.SelectedIndex = choices.Items.Cast<Choice>().ToList().FindIndex(choice => choice.IsCurrent);
                 choices.EndUpdate();
             }
         }
-        var last = library.Items.FirstOrDefault(x => x.Id == activeSource)
-            ?? library.Items.FirstOrDefault(x => x.Id == library.LastUsed);
+        var last = activeSource == Guid.Empty ? null :
+            library.Items.FirstOrDefault(x => x.Id == activeSource) ?? library.Items.FirstOrDefault(x => x.Id == library.LastUsed);
         sources.SelectedIndex = last == null ? 0 : sources.Items.IndexOf(last);
         Populate();
 
