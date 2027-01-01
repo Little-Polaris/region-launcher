@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>RegionLauncher</AssemblyName>
-    <Version>0.15.18</Version>
+    <Version>0.15.19</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets/RegionLauncher.ico</ApplicationIcon>
@@ -15,7 +15,7 @@
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <EmbeddedResource Include="assets/RegionLauncher.ico" LogicalName="RegionLauncher.AppIcon.ico" />
     <PackageReference Include="AntdUI" Version="2.4.20" />
-    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <Target Name="RecordStandaloneFiles" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
     <WriteLinesToFile File="$(PublishDir)/client-files.txt" Lines="@(ResolvedFileToPublish->'%(RelativePath)')" Overwrite="true" />
